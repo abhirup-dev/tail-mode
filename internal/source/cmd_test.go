@@ -38,15 +38,15 @@ func recordArgv(t *testing.T, src Source) []string {
 
 func TestCmdArgv(t *testing.T) {
 	got := recordArgv(t, cmdWith(t, CmdConfig{Cmd: "npm run dev"}))
-	if want := []string{"bash", "-c", "export PYTHONUNBUFFERED=1\nnpm run dev"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"bash", "-c", "export FORCE_COLOR=0\nexport NO_COLOR=1\nexport PYTHONUNBUFFERED=1\nnpm run dev"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("default argv %q", got)
 	}
 	got = recordArgv(t, cmdWith(t, CmdConfig{
 		Cmd: "make", Dir: "/srv/a b", Shell: "/bin/zsh",
-		Env: map[string]string{"Z": "x'y $HOME", "A_1": "", "PYTHONUNBUFFERED": "0"},
+		Env: map[string]string{"Z": "x'y $HOME", "A_1": "", "PYTHONUNBUFFERED": "0", "NO_COLOR": "", "FORCE_COLOR": "1"},
 	}))
 	want := []string{"/bin/zsh", "-c", "cd -- '/srv/a b' || exit 97\n" +
-		"export A_1=''\nexport PYTHONUNBUFFERED=0\nexport Z='x'\"'\"'y $HOME'\nmake"}
+		"export A_1=''\nexport FORCE_COLOR=1\nexport NO_COLOR=''\nexport PYTHONUNBUFFERED=0\nexport Z='x'\"'\"'y $HOME'\nmake"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("argv %q\nwant %q", got, want)
 	}
@@ -70,22 +70,27 @@ func TestCmdProfile(t *testing.T) {
 		if err := cmdWith(t, CmdConfig{Cmd: "x", Login: c.login}).Stream(context.Background(), &r, false, func([]string) {}); err != nil {
 			t.Fatal(err)
 		}
-		if got := r.argv[0] == "sh" && r.argv[2] == profileStep && r.argv[4] == DefaultShell; got != c.want {
+		if got := r.argv[0] == "sh" && strings.Contains(r.argv[2], "-lic") && r.argv[4] == DefaultShell; got != c.want {
 			t.Errorf("login %v on %q: argv %q", c.login, c.target, r.argv)
 		}
 	}
+	// The fake $SHELL starts in the job's dir; a last marker that is not an absolute path (a non-POSIX
+	// shell printing "$PATH" literally) leaves PATH alone.
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
 	fake := filepath.Join(t.TempDir(), "fakesh")
-	junk := `echo motd; printf 'no newline'; printf '\n__TM_PATH=/old\n__TM_PATH=/x/bin:/usr/bin:/bin\nbye\n'; echo oops >&2`
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\n"+junk+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SHELL", fake)
-	var c collector
-	if err := cmdWith(t, CmdConfig{Cmd: `echo "$PATH"`, Login: &on}).Stream(context.Background(), local(t), false, c.emit); err != nil {
-		t.Fatal(err)
-	}
-	if got := c.get(); !reflect.DeepEqual(got, []string{"/x/bin:/usr/bin:/bin"}) {
-		t.Fatalf("lines %q", got)
+	for last, want := range map[string]string{"%s:/usr/bin:/bin": dir + ":/usr/bin:/bin", "$PATH": os.Getenv("PATH")} {
+		junk := `echo motd; printf 'no newline'; printf '\n__TM_PATH=/old\n__TM_PATH=` + last + `\nbye\n' "$(pwd -P)"; echo oops >&2`
+		if err := os.WriteFile(fake, []byte("#!/bin/sh\n"+junk+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("SHELL", fake)
+		var c collector
+		if err := cmdWith(t, CmdConfig{Cmd: `echo "$PATH"`, Dir: dir, Login: &on}).Stream(context.Background(), local(t), false, c.emit); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.get(); !reflect.DeepEqual(got, []string{want}) {
+			t.Fatalf("marker %q: lines %q", last, got)
+		}
 	}
 	spec := Spec{Kind: "cmd", Config: json.RawMessage(`{"cmd":"x"}`)}
 	if got := ExitHint(spec, "vps", 127); got != "exit 127: command not found on vps — check the name/PATH (profile loaded: yes) or use an absolute path" {

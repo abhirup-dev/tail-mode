@@ -40,8 +40,8 @@ before tail-mode sees it, which is wrong with `--host`. Locally, `--dir` default
   source the file in the command.
 - Bash-isms (`[[ ]]`, arrays, `source`) need bash, the default `--shell`. `csh`/`tcsh`/`fish` are not
   supported (the dir/env preamble is POSIX).
-- `--env K=V` is exported on the target host; your own shell's env is not passed. `PYTHONUNBUFFERED=1` is
-  set unless given, so Python output arrives line by line.
+- `--env K=V` is exported on the target host; your own shell's env is not passed. `PYTHONUNBUFFERED=1` (Python
+  output arrives line by line) and `NO_COLOR=1 FORCE_COLOR=0` are set unless given.
 - stdout and stderr are merged in write order. ANSI escapes are stripped; carriage-return progress keeps
   only the text after the last `\r`.
 

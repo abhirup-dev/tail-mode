@@ -17,7 +17,7 @@ import (
 type CmdConfig struct {
 	Cmd   string            `json:"cmd"`
 	Dir   string            `json:"dir,omitempty"`   // working dir; "" = where the transport starts (remote: home); "~", "~/x" ok
-	Env   map[string]string `json:"env,omitempty"`   // exported before cmd; PYTHONUNBUFFERED=1 unless set here
+	Env   map[string]string `json:"env,omitempty"`   // exported before cmd, over defaultEnv
 	Shell string            `json:"shell,omitempty"` // bare name or absolute path of a POSIX shell; "" = bash
 	Login *bool             `json:"login,omitempty"` // first take PATH from the target user's shell profile; nil = remote only
 }
@@ -25,8 +25,9 @@ type CmdConfig struct {
 const DefaultShell = "bash"
 
 // defaultEnv is exported unless the config sets the same key. Python block-buffers stdout when it is not
-// a terminal, so without this its lines would arrive only at exit.
-var defaultEnv = map[string]string{"PYTHONUNBUFFERED": "1"}
+// a terminal, so without PYTHONUNBUFFERED its lines would arrive only at exit; colour is stripped on
+// ingest anyway, so ask tools not to emit it.
+var defaultEnv = map[string]string{"PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "FORCE_COLOR": "0"}
 
 var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -81,17 +82,24 @@ func (c command) argv(remote bool) []string {
 	}
 	argv := []string{sh, "-c", c.script()}
 	if c.profile(remote) {
-		argv = append([]string{"sh", "-c", profileStep, "sh"}, argv...)
+		argv = append([]string{"sh", "-c", c.profileStep(), "sh"}, argv...)
 	}
 	return argv
 }
 
 // profileStep exports the PATH the target user's own shell ends up with after its login and
-// interactive profile files (the last __TM_PATH= line it prints; all its other output is discarded),
-// then runs "$@". The job itself stays non-interactive.
-const profileStep = `t=; command -v timeout >/dev/null 2>&1 && t='timeout 10'; ` +
-	`p=$($t "${SHELL:-sh}" -lic 'printf "\n__TM_PATH=%s\n" "$PATH"' </dev/null 2>/dev/null | sed -n 's/^__TM_PATH=//p' | tail -n 1); ` +
-	`[ -n "$p" ] && export PATH="$p"; exec "$@"`
+// interactive profile files (the last __TM_PATH= line it prints; all its other output is discarded, and
+// a value that is not an absolute path is ignored), then runs "$@". The shell starts in the job's dir
+// and cds there again, so per-dir hooks (mise, direnv via zsh chpwd) apply. The job stays non-interactive.
+func (c command) profileStep() string {
+	cd := ""
+	if c.Dir != "" {
+		cd = "cd -- " + shellPath(c.Dir) + " 2>/dev/null; "
+	}
+	return cd + `t=; command -v timeout >/dev/null 2>&1 && t='timeout 10'; ` +
+		`p=$($t "${SHELL:-sh}" -lic 'cd "$PWD"; printf "\n__TM_PATH=%s\n" "$PATH"' </dev/null 2>/dev/null | sed -n 's/^__TM_PATH=//p' | tail -n 1); ` +
+		`case $p in /*) export PATH="$p";; esac; exec "$@"`
+}
 
 // profile is login if set, else on for remote targets: local jobs already inherit the caller's env.
 func (c CmdConfig) profile(remote bool) bool {

@@ -20,7 +20,7 @@ type StartIn struct {
 	File        string            `json:"file,omitempty" jsonschema:"log file to tail -F (shorthand for source=file); for host jobs a path on that host"`
 	Cmd         string            `json:"cmd,omitempty" jsonschema:"long-running shell command to run and capture, e.g. a dev server, build, test watcher or remote script (shorthand for source=cmd)"`
 	Dir         string            `json:"dir,omitempty" jsonschema:"cmd only: working dir; for host jobs on that host (default: its home)"`
-	Env         map[string]string `json:"env,omitempty" jsonschema:"cmd only: variables exported in the job's shell on the target host (the remote host for host jobs), before the command; PYTHONUNBUFFERED=1 unless set"`
+	Env         map[string]string `json:"env,omitempty" jsonschema:"cmd only: variables exported in the job's shell on the target host (the remote host for host jobs), before the command; PYTHONUNBUFFERED=1 NO_COLOR=1 FORCE_COLOR=0 unless set"`
 	Shell       string            `json:"shell,omitempty" jsonschema:"cmd only: POSIX shell to run it with, name or absolute path (default ${shell})"`
 	Login       *bool             `json:"login,omitempty" jsonschema:"cmd only: first take PATH from your shell profile on the target (default: true for host jobs, false locally)"`
 	Source      string            `json:"source,omitempty" jsonschema:"source adapter kind; use with config"`
