@@ -137,36 +137,46 @@ func TestZmxSeamDropsRepeats(t *testing.T) {
 }
 
 func TestZmxSeam(t *testing.T) {
-	run := func(hist, batches [][]string) []string {
+	run := func(burst, after []string) []string {
 		var s zmxSeam
 		var out []string
-		for _, l := range hist[0] {
+		for _, l := range []string{"a", "b", "x", "x"} {
 			out = append(out, s.push(l)...)
 		}
 		s.open = true
-		for _, b := range batches {
-			for _, l := range b {
-				out = append(out, s.push(l)...)
-			}
-			if len(s.held) > 0 {
-				out = append(out, s.flush()...)
-			}
+		for _, l := range burst {
+			out = append(out, s.push(l)...)
 		}
-		return append(out, s.flush()...)
+		out = append(out, s.flush()...)
+		for _, l := range after {
+			out = append(out, s.push(l)...)
+		}
+		return out
 	}
-	h := [][]string{{"a", "b", "x", "x"}}
-	for _, tc := range []struct {
-		batches [][]string
-		want    []string
-	}{
-		{[][]string{{"c", "d"}}, []string{"a", "b", "x", "x", "c", "d"}},                  // no overlap
-		{[][]string{{"b", "x", "x", "c"}, {"x"}}, []string{"a", "b", "x", "x", "c", "x"}}, // overlap 3
-		{[][]string{{}, {"x", "x", "x"}}, []string{"a", "b", "x", "x", "x"}},              // repeats: only the burst is compared
-		{[][]string{{"x"}, {"x", "x"}}, []string{"a", "b", "x", "x", "x", "x"}},           // later batches pass through
+	for _, tc := range []struct{ burst, after, want []string }{
+		{nil, []string{"c", "d"}, []string{"a", "b", "x", "x", "c", "d"}},                     // nothing held
+		{[]string{"c", "d"}, nil, []string{"a", "b", "x", "x", "c", "d"}},                     // no overlap
+		{[]string{"b", "x", "x", "c"}, []string{"x"}, []string{"a", "b", "x", "x", "c", "x"}}, // overlap 3
+		{[]string{"x", "x", "x"}, nil, []string{"a", "b", "x", "x", "x"}},                     // repeats: only the burst is compared
+		{nil, []string{"x", "x"}, []string{"a", "b", "x", "x", "x", "x"}},                     // lines after the seam end are new
 	} {
-		if got := run(h, tc.batches); !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%q: got %q want %q", tc.batches, got, tc.want)
+		if got := run(tc.burst, tc.after); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q + %q: got %q want %q", tc.burst, tc.after, got, tc.want)
 		}
+	}
+}
+
+func TestZmxSeamLateLinesKept(t *testing.T) {
+	dir := fakeZmx(t, `sleep 1; printf 'n5\r\n'; rm "$d/alive"`) // quiet at attach; n5 again after the seam end
+	if err := os.WriteFile(filepath.Join(dir, "hist"), []byte("n4\nn5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var c collector
+	if err := zmxSource(t, `{"session":"dev"}`).Stream(context.Background(), local(t), false, c.emit); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := c.get(), []string{"n4", "n5", "n5", "[tail-mode] zmx session dev ended"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("lines %q want %q", got, want)
 	}
 }
 

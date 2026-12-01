@@ -199,12 +199,15 @@ own `zmx tail` client.
   re-runs it while the session is listed (a non-zero exit while listed ends the job with that code), so
   bytes in the ms between two `zmx tail`s are lost (usually the prompt redraw). Session gone → line
   `[tail-mode] zmx session S ended`, job `exited 0` (no exit code is invented).
-- **Backlog / seam**: the first `zmx tail` attaches first, its output held in a pipe; 0.2 s later
-  `zmx history S --scrollback N | tail -n N` (N rows, hard-wrapped at the session width; awk ends the
-  unterminated cursor row and rejoins a wrapped marker echo), then a seam line, then the held output.
-  Go drops the longest prefix of the first post-seam batch that equals the backlog's end (identical
-  repeating lines can be under-counted by at most that burst). Attach slower than 0.2 s loses lines, never
-  doubles them.
+- **Backlog / seam**: the first `zmx tail` attaches first, its output held in a pipe behind a temp-file
+  gate (removed on exit/TERM); 0.2 s later `zmx history S --scrollback N | tail -n N` (N rows,
+  hard-wrapped at the session width; awk ends the unterminated cursor row and rejoins a wrapped marker
+  echo), then a seam line, the gate opens (the held burst drains within ms), and 0.1 s later a seam-end
+  line. Go drops the longest prefix of the lines between the two seam lines that equals the backlog's
+  end. So: identical repeating lines can be under-counted by at most that burst; a new line equal to the
+  backlog's end is dropped only if written in that 0.1 s; a line wider than the session in the overlap
+  does not match its wrapped rows, and then the overlap appears twice; an attach slower than 0.2 s loses
+  the lines in between.
 - **Noise**: `ZMX_TASK_COMPLETED:<id>:<rc>` lines are dropped and the `; echo ZMX_TASK_COMPLETED:<id>:$?`
   suffix of echoed `zmx run` commands is stripped; prompts and echoed input are kept as the terminal shows
   them. Marker exit codes are per `zmx run` task (reliable only for unquoted argv: a quoted command is typed

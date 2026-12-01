@@ -74,7 +74,8 @@ The jsonl digest (`follow --deliver jsonl`) has `final` (true on the last one) a
   -d`, forking servers) escapes it and is not captured. Run things in the foreground.
 - Stop the jobs you started when done; do not stop other agents' jobs (`--force`).
 - zmx: `zmx run`'s `ZMX_TASK_COMPLETED` markers are dropped (task exit codes are not the job's); history
-  rows are wrapped at the session's width; a line written while `zmx tail` re-attaches after a finished
-  `zmx run` can be lost. "zmx session not found" while `zmx list` shows it: a different socket dir
+  rows are wrapped at the session's width; where backlog meets live, a few lines wider than the session
+  can appear twice; a line written while `zmx tail` re-attaches after a finished `zmx run` can be lost;
+  full-screen programs (vim, htop) in the session come out as noise. "zmx session not found" while `zmx list` shows it: a different socket dir
   (`ZMX_DIR`/`XDG_RUNTIME_DIR`/`TMPDIR`) in the job's environment.
 - Not yet: a `tmux` source, docker / kubectl transports.

@@ -48,6 +48,7 @@ const (
 	zmxNoSession   = 95
 	zmxSocketsLine = "__TM_ZMX_SOCKETS="
 	zmxSeamLine    = "__TM_ZMX_SEAM__"
+	zmxSeamEndLine = "__TM_ZMX_SEAM_END__"
 )
 
 // zmxHistoryAwk ends every history row with a newline (history leaves the cursor row unterminated, which
@@ -57,9 +58,11 @@ const zmxHistoryAwk = `{ if (h && (p $0) ~ /; echo ZMX_TASK_COMPLETED:[0-9a-f]+:
 
 // zmxScript ($1 session, $2 backlog) follows a session with `zmx tail`, which needs no tty and does not
 // replay history. With a backlog, the first `zmx tail` attaches first and its output is held back (in the
-// pipe) while the last $2 rows of history are printed, then the seam line, then the held output: lines
-// written in between appear on both sides, and Stream drops the repeats (zmxSeam). The 0.2 s is a guess
-// at attach time; if it is short, lines in the gap are lost, never doubled. `zmx tail` returns 0
+// pipe) while the last $2 rows of history are printed, then the seam line, then the held output (cat
+// drains it within ms of the gate opening), then 0.1 s later the seam-end line: lines written between
+// attach and snapshot appear on both sides, and Stream drops the repeats between the two seam lines
+// (zmxSeam). The 0.2 s is a guess at attach time; if it is short, lines in the gap are lost. The gate file
+// is removed on exit and TERM. `zmx tail` returns 0
 // after every ZMX_TASK_COMPLETED marker (a finished `zmx run`), so it is re-run while the session is
 // listed; once it is not, a note is printed and the script exits 0. It only ever reads: list, version,
 // history, tail (never attach or run, which would create a missing session).
@@ -69,11 +72,14 @@ alive() { zmx list --short 2>/dev/null | grep -qxF -- "$s"; }
 if ! alive; then printf '` + zmxSocketsLine + `%s\n' "$(zmx version 2>/dev/null | sed -n 's/^socket_dir[[:space:]]*//p')"; exit 95; fi
 if [ "$n" -gt 0 ]; then
   g=$(mktemp) || exit 1
-  zmx tail "$s" | { while [ -e "$g" ]; do sleep 0.05; done; exec cat; } &
+  trap 'rm -f "$g"' EXIT; trap 'exit 143' TERM HUP INT
+  zmx tail "$s" | { while [ -e "$g" ]; do sleep 0.02; done; exec cat; } &
   sleep 0.2
   zmx history "$s" --scrollback "$n" | tail -n "$n" | awk '` + zmxHistoryAwk + `'
   echo ` + zmxSeamLine + `
   rm -f "$g"
+  sleep 0.1
+  echo ` + zmxSeamEndLine + `
   wait $!
 fi
 while alive; do
@@ -95,14 +101,13 @@ func (z zmx) Stream(ctx context.Context, t transport.Transport, resumed bool, em
 				sockets = d
 			case l == zmxSeamLine:
 				seam.open = true
+			case l == zmxSeamEndLine:
+				out = append(out, seam.flush()...)
 			default:
 				if l, ok := zmxClean(l); ok {
 					out = append(out, seam.push(l)...)
 				}
 			}
-		}
-		if len(seam.held) > 0 {
-			out = append(out, seam.flush()...)
 		}
 		if len(out) > 0 {
 			emit(out)
@@ -153,10 +158,12 @@ func (z zmx) argv(remote, resumed bool) []string {
 const zmxSeamMax = 200
 
 // zmxSeam drops the live lines that repeat the end of the backlog. Before the seam line it records the
-// backlog's last zmxSeamMax lines; after it, it holds live lines until the end of the first batch that has
-// any (the held tail output arrives as one burst right after the seam line), then drops the longest prefix
-// of them that equals the backlog's end. Only that burst is compared, so identical repeating lines can be
-// under-counted by at most the burst, never beyond it.
+// backlog's last zmxSeamMax lines; between the seam and seam-end lines it holds the live lines (the burst
+// held back while history was taken), then drops the longest prefix of them that equals the backlog's
+// end. Only that burst is compared: identical repeating lines can be under-counted by at most the burst,
+// and a new line equal to the backlog's end is dropped only if it is written in the 0.1 s before the
+// seam-end line. A line wider than the session in the overlap does not match its wrapped history rows,
+// and then the overlap appears twice; a burst slower than 0.1 s to drain is shown, not dropped.
 type zmxSeam struct {
 	hist, held []string
 	open, done bool
