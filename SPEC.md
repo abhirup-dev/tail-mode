@@ -36,6 +36,9 @@ func (StartOpts) Resolve() (StartOpts, error) // local defaults against Cwd; onl
 func Start(*store.Store, StartOpts) (store.Job, error)
 func Stop(s, ref, owner string, force bool) (store.Job, error) // *NotOwnerError; an error if the worker keeps its lock
 func Status(s, j) string; func Refresh(s, j) (store.Job, error); func List(s, owner string, all bool) ([]store.Job, error)
+func DurableKey(j) string // "<id>-<started_at>": the job's dir on its target (Status revives a durable job's dead worker)
+// source (durable cmd; optional interface, the worker uses it instead of Stream)
+type Durable interface{ Source; Follow(ctx, t, key, offset, emit func([]string, int64)) (*End, error); Kill(ctx, t, key) error }
 // follow
 const DefaultEvery = 30s, DefaultMaxLines = 10, WaitTimeout = 3, WaitEnded = 4; var MinEvery = 5s
 type Options struct{ Every time.Duration; Match string; MaxLines int; After int64; Deliver string }
@@ -78,6 +81,7 @@ func StartNotifier(s, job string, Options) (pid int, err error) // returns at on
 |---|---|
 | `ssh` | `ssh -o BatchMode=yes … -- <host> <remote>`; host must not be empty, start with `-` or contain whitespace/control chars. Remote string is login-shell neutral: `exec sh -c 's=$(printf %s <b64> \| base64 -d) \|\| exit 127; eval "$s"'`. The job's stderr goes to its stdout (stdout and stderr are merged in write order), line-buffered with `stdbuf -oL -eL` where installed. A watchdog kills the remote process group on stdin EOF (works with ControlMaster). |
 | `file` | `tail -n <backlog> -F -- <path>` (backlog default 50, 0 on resume, restart on by default). `~`/`~/x` = target's home; `~user` rejected. |
+| durable `cmd` | `durable: true` (`--durable`; restart refused). See **Durable jobs**. |
 | `cmd` | `[shell, -c, script]` (shell default bash): `cd -- <dir> \|\| exit 97`, sorted `export K=V` (`PYTHONUNBUFFERED=1 NO_COLOR=1 FORCE_COLOR=0` unless set), then the command. Restart off by default. POSIX shells only. `login` (default: on for ssh, off locally) prefixes `sh -c <profile step> sh`: PATH from the last `__TM_PATH=` line of `"${SHELL:-sh}" -lic`, started in and re-`cd`-ing to the job dir so mise/direnv hooks apply (≤ 10 s via `timeout` if present, its output discarded, kept only if absolute), then exec the job shell. Exit 127 records a hint as the job's `error` (final digest line, `hint:` in read/wait headers). |
 | local defaults | local transport only: empty cmd dir → caller cwd, relative dir/file → absolute; cwd unknown → error. Remote empty dir = remote home. |
 | stream | own process group; lines > 1 MiB cut; after leader exit, or SIGTERM to the group on cancel, drain ≤ 2 s then kill group. Trailing `\r` dropped, text after last `\r` kept, ANSI stripped; lines emptied by that dropped. |
@@ -92,7 +96,7 @@ and ssh, so `--host` is the only transport flag.
 
 | Command | Tool | Flags |
 |---|---|---|
-| `start` | `tail_start` | `[--name] [--host H] [--[no-]restart]` + `--file P [--backlog N]` \| `--cmd C [--dir] [--env K=V]… [--shell] [--[no-]login]` \| `--source K --config JSON` |
+| `start` | `tail_start` | `[--name] [--host H] [--[no-]restart]` + `--file P [--backlog N]` \| `--cmd C [--dir] [--env K=V]… [--shell] [--[no-]login] [--durable]` \| `--source K --config JSON` |
 | `run -- CMD…` | `tail_start` (+ `tail_wait` from cursor 0) | `start`'s cmd flags, `[--every D] [--match RE] [--until RE [--timeout 30m]]`; one arg verbatim, several shell-quoted; checks `--until`, `--timeout` > 0 and a non-empty command before starting |
 | `stop <job>` / `jobs` | `tail_stop` / `tail_jobs` | `[--force]` / `[--all]` |
 | `read <job>` / `search <fts>` / `sql <select>` | `tail_read` / `tail_search` / `tail_sql` | the tool's params as flags |
@@ -117,7 +121,7 @@ the CLI's owner wins over the env thread and its cwd is the caller's; MCP and Pi
 
 | Tool | Params | Notes |
 |---|---|---|
-| `tail_start` | `file\|cmd\|source+config, host?, name?, backlog?, restart?, dir?, env?, shell?, login?, notify_every?, notify_match?` | echoes owner (`this T3 thread` / `this Pi session`, never the raw id), where, dir/path, profile; notifier from the job's first line |
+| `tail_start` | `file\|cmd\|source+config, host?, name?, backlog?, restart?, dir?, env?, shell?, login?, durable?, notify_every?, notify_match?` | echoes owner (`this T3 thread` / `this Pi session`, never the raw id), where, dir/path, profile, durable dir; notifier from the job's first line |
 | `tail_wait` | `job, until, timeout?, after?` | first match + up to 9 lines before it (oldest context dropped over budget) / timeout (last 3 lines) / ended (last 5 lines), each with cursor |
 | `tail_read` | `job, after?, tail?, grep?, limit?` | header: status, total lines, last output |
 | `tail_search` | `query, job?, all?, since?, limit?` | owner-scoped unless `all` or `job`; a query FTS5 rejects is searched as a literal phrase, and the result says so |
@@ -154,6 +158,8 @@ with `triggerTurn` (not registered notifiers).
 - `lines(id AUTOINCREMENT = global cursor, job, ts ms, text ≤ 8 KiB + "…[truncated]")` with FTS5
   `lines_fts` (porter unicode61, trigger-maintained; registered via `sqlite3.AutoExtension`).
 - `notifiers(job, deliver, pid, started_at, PK(job, deliver))`.
+- `resume(job PK, bytes)`: a durable job's log offset, written in the same transaction as its lines
+  (`AppendAt`). Schema version 2.
 
 ## Safety
 
@@ -170,10 +176,30 @@ with `triggerTurn` (not registered notifiers).
 - Between a replacement notifier's lock and its row write, the row names the predecessor's pid for a few
   ms; a replacement in that window could signal a recycled pid.
 - Line counts are `COUNT(*)` per job (fine to ~10M lines).
+- Durable: liveness is `kill -0 <pid>`, so after a host reboot a recycled pid can keep a lost job looking
+  alive; a job whose launch dies before writing `pid` is followed forever; jobs started in the
+  background inherit SIGINT ignored (as with the normal ssh wrapper).
+
+## Durable jobs
+
+A `cmd` with `durable: true` (`source.Durable`, `internal/source/durable.go` + `internal/jobs/durable.go`)
+runs on its own on the target, so it outlives ssh drops, sleep, and the worker. Intended for host jobs;
+it works locally too.
+
+| Piece | How |
+|---|---|
+| Layout | `~/.cache/tail-mode/jobs/<id>-<started_at ms>/` on the target: `pid` (= pgid), `log` (stdout+stderr, `stdbuf -oL -eL` where present), `exit` (status; temp file + rename). The start time keeps keys unique across state dirs sharing a host. Left in place after the job ends (no prune). |
+| Launch | The follow script `mkdir`s the job dir: that is the claim, so a job runs at most once, however often it is followed. Then `setsid` (else `perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'`; neither → exit 126) runs a wrapper that writes `pid`, ignores HUP, traps INT/TERM (so a group kill still records `exit`, e.g. 143), and runs the same argv as a normal cmd (cd, env, login profile step). |
+| Follow | One ssh per connection (normal remote wrapper: stdin-EOF watchdog kills the follower, not the job). Every ~0.5 s it sends the log bytes past the offset (`tail -c +N \| head -c M`). When `exit` exists (or `pid` is dead with no `exit`: lost) and the log is drained, it ends the last line and prints `__TM_<nonce> exit N` / `… lost` (random per connection, so job output cannot forge it). |
+| Resume | The local reader counts raw bytes per complete line (before ANSI/`\r` cleaning; dropped lines count), holds back a partial last line, and emits each batch with the offset past it; `AppendAt` stores both atomically. A reconnect or new worker restarts from `resume.bytes`: no gaps, no repeats. |
+| Link drop | Follow returns without an end; the worker writes `[tail-mode] link lost: …; reconnecting (attempt N)` and retries with the restart backoff (1 s → 30 s, forever). |
+| End | `exit N` → `exited N` (exit 127 hint as usual), so `tail_wait`, final digests and exit codes are unchanged; `lost` → `failed`. |
+| Worker death | SIGTERM/SIGINT (other than via Stop) ends the worker but leaves the row `running`. `jobs.Status` on a running durable row without a lock detaches a new `_job` (no daemon: any read, wait, jobs list or notifier poll does it) and reports `running` once the lock is held; `Run` then `Reattach`es (pid update) instead of `Claim`, and writes `[tail-mode] reattached …`. `List` never persists `lost` for it. |
+| Stop | `Kill` over the transport first (TERM to `-pgid`, ≤ 5 s, KILL; writes `exit` 137 if the wrapper died too); on failure the job stays running and attached. Then the row is marked `stopped` (over an `exited` the worker may have just written), then the worker is terminated. |
 
 ## Out of scope
 
-Retention, rotation-aware resume, redaction, docker/kubectl transports, VictoriaLogs, MCP Events,
+Prune of durable job dirs, retention, rotation-aware resume of `file` sources, redaction, docker/kubectl transports, VictoriaLogs, MCP Events,
 standalone Codex CLI, hooks.
 
 ## Planned: tmux source

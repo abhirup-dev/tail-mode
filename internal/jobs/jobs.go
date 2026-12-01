@@ -34,6 +34,7 @@ var (
 	claimWait     = 2 * time.Second  // Start waits this long for the worker to claim
 	startingGrace = 10 * time.Second // an unlocked "starting" job is lost only after this
 	stopWait      = 3 * time.Second  // SIGTERM → SIGKILL
+	killWait      = 30 * time.Second // a durable job's remote kill
 	appendBudget  = 30 * time.Second // retry budget for one Append batch
 	flushBudget   = time.Second      // retry budget for a batch emitted while stopping
 	finishBudget  = 30 * time.Second // retry budget for the final status write
@@ -127,7 +128,35 @@ func Status(s *store.Store, j store.Job) string {
 	if j.Status == "starting" && time.Since(time.UnixMilli(j.StartedAt)) < startingGrace {
 		return "starting"
 	}
+	if j.Status == "running" && durable(j) && revive(s, j) {
+		return "running"
+	}
 	return "lost"
+}
+
+// durable reports whether j runs on its own on its target (source.Durable): its worker can die without
+// ending it.
+func durable(j store.Job) bool {
+	var spec source.Spec
+	return json.Unmarshal([]byte(j.Spec), &spec) == nil && source.IsDurable(spec)
+}
+
+// DurableKey names j's dir on its target (source.DurableDir). The start time keeps it unique across state
+// dirs that share a host.
+func DurableKey(j store.Job) string { return fmt.Sprintf("%s-%d", j.ID, j.StartedAt) }
+
+// revive detaches a new worker for a running durable job whose worker died, and reports whether one holds
+// the lock within claimWait. Concurrent revivers are harmless: only one worker gets the lock.
+func revive(s *store.Store, j store.Job) bool {
+	if _, err := proc.Detach(s.Dir, "_job", j.ID); err != nil {
+		return false
+	}
+	for end := time.Now().Add(claimWait); time.Now().Before(end); time.Sleep(25 * time.Millisecond) {
+		if proc.Locked(s.JobLock(j.ID)) {
+			return true
+		}
+	}
+	return false
 }
 
 // List returns owner's jobs (every owner's if all) newest first, persisting lost ones.
@@ -141,7 +170,7 @@ func List(s *store.Store, owner string, all bool) ([]store.Job, error) {
 		if st == j.Status {
 			continue
 		}
-		if st == "lost" {
+		if st == "lost" && !durable(j) { // a durable job is revived again on the next look
 			_ = s.Finish(j.ID, "lost", 0, "", false)
 		}
 		js[i], _ = Refresh(s, j)
@@ -197,6 +226,9 @@ func Stop(s *store.Store, ref, owner string, force bool) (store.Job, error) {
 	if j.Status != "running" {
 		return j, nil
 	}
+	if durable(j) {
+		return stopDurable(s, j)
+	}
 	// shortcut: on SIGKILL the source child has its own process group and survives until its next write
 	// hits SIGPIPE; record the child's pgid if hung workers become common.
 	if !proc.Terminate(j.PID, s.JobLock(j.ID), true, stopWait) {
@@ -209,8 +241,47 @@ func Stop(s *store.Store, ref, owner string, force bool) (store.Job, error) {
 	return s.GetJob(j.ID, "")
 }
 
+// stopDurable kills a durable job on its target first (if that fails the job keeps running, attached),
+// then marks it stopped, so that no observer revives its worker, then stops the worker. The worker may
+// have seen the kill and written "exited"; stopped wins.
+func stopDurable(s *store.Store, j store.Job) (store.Job, error) {
+	src, t, err := open(j)
+	if err != nil {
+		return j, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), killWait)
+	defer cancel()
+	if err := src.(source.Durable).Kill(ctx, t, DurableKey(j)); err != nil {
+		return j, fmt.Errorf("job %s: kill it on %s: %w", j.ID, j.Target, err)
+	}
+	if cur, err := s.GetJob(j.ID, ""); err == nil && (cur.Status == "running" || cur.Status == "exited") {
+		if err := s.Finish(j.ID, "stopped", 0, "", true); err != nil {
+			return j, err
+		}
+	}
+	if !proc.Terminate(j.PID, s.JobLock(j.ID), true, stopWait) {
+		return j, fmt.Errorf("job %s: worker pid %d did not stop", j.ID, j.PID)
+	}
+	return s.GetJob(j.ID, "")
+}
+
+// open builds j's source and transport.
+func open(j store.Job) (source.Source, transport.Transport, error) {
+	var spec source.Spec
+	if err := json.Unmarshal([]byte(j.Spec), &spec); err != nil {
+		return nil, nil, err
+	}
+	src, err := source.New(spec)
+	if err != nil {
+		return nil, nil, err
+	}
+	t, err := transport.New(j.Transport, j.Target)
+	return src, t, err
+}
+
 // Run is the _job worker: lock, claim, then run the source loop. SIGTERM/SIGINT stop it.
-// If the claim fails (stopped while starting) it exits cleanly without running.
+// If the claim fails (stopped while starting) it exits cleanly without running, unless the job is a
+// running durable one whose worker died: then it reattaches (the lock proves the old worker is gone).
 func Run(s *store.Store, id string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
@@ -220,10 +291,17 @@ func Run(s *store.Store, id string) error {
 	}
 	defer release() // after the final Finish, so observers never see an unlocked live row
 	ok, err := s.Claim(id, os.Getpid())
+	reattach := false
+	if err == nil && !ok {
+		if j, gerr := s.GetJob(id, ""); gerr == nil && durable(j) {
+			ok, err = s.Reattach(id, os.Getpid())
+			reattach = ok
+		}
+	}
 	if err != nil || !ok {
 		return err
 	}
-	return run(ctx, s, id)
+	return runJob(ctx, s, id, reattach)
 }
 
 // retryWrite retries a store write with backoff for up to budget. It is never cancelled: a stop must
@@ -236,7 +314,10 @@ func retryWrite(budget time.Duration, what string, op func() error) error {
 	return backoff.RetryNotify(op, b, func(err error, d time.Duration) { retried(what, err, d) })
 }
 
-func run(ctx context.Context, s *store.Store, id string) error {
+func run(ctx context.Context, s *store.Store, id string) error { return runJob(ctx, s, id, false) }
+
+// runJob runs job id's source loop; reattach: a new worker for a running durable job.
+func runJob(ctx context.Context, s *store.Store, id string, reattach bool) error {
 	j, err := s.GetJob(id, "")
 	if err != nil {
 		return err
@@ -258,6 +339,9 @@ func run(ctx context.Context, s *store.Store, id string) error {
 	t, err := transport.New(j.Transport, j.Target)
 	if err != nil {
 		return fail(err)
+	}
+	if d, ok := src.(source.Durable); ok {
+		return runDurable(ctx, s, j, spec, d, t, reattach, finish, fail)
 	}
 	restart := src.RestartByDefault()
 	if spec.Restart != nil {

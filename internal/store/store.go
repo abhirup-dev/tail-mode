@@ -98,10 +98,11 @@ CREATE TRIGGER IF NOT EXISTS lines_ai AFTER INSERT ON lines BEGIN INSERT INTO li
 CREATE TRIGGER IF NOT EXISTS lines_ad AFTER DELETE ON lines BEGIN INSERT INTO lines_fts(lines_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
 CREATE TABLE IF NOT EXISTS notifiers(job TEXT NOT NULL, deliver TEXT NOT NULL, pid INTEGER NOT NULL, started_at INTEGER NOT NULL,
   PRIMARY KEY(job, deliver));
+CREATE TABLE IF NOT EXISTS resume(job TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
 `
 
 // schemaVersion is PRAGMA user_version once migrate has run; older DBs (any version before it) are 0.
-const schemaVersion = 1
+const schemaVersion = 2
 
 // migrate brings the DB to schemaVersion. Every process opens the DB, so a current one costs a single
 // read; otherwise the idempotent upgrade runs in one IMMEDIATE transaction (concurrent openers serialize).
@@ -186,6 +187,12 @@ func (s *Store) Claim(id string, pid int) (bool, error) {
 	return s.transition(`UPDATE jobs SET status='running', pid=? WHERE id=? AND status='starting'`, pid, id)
 }
 
+// Reattach gives a running job a new worker pid (a durable job whose worker died). The caller holds the
+// job's lock, so the previous worker is gone. False if the job is not running.
+func (s *Store) Reattach(id string, pid int) (bool, error) {
+	return s.transition(`UPDATE jobs SET pid=? WHERE id=? AND status='running'`, pid, id)
+}
+
 // Abort moves a job from starting to stopped. False if it was not starting (e.g. already claimed).
 // Exactly one of Claim and Abort wins.
 func (s *Store) Abort(id string) (bool, error) {
@@ -265,6 +272,27 @@ func (s *Store) Append(job string, texts []string, ts int64) error {
 	if len(texts) == 0 {
 		return nil
 	}
+	return s.append(job, texts, ts, -1)
+}
+
+// AppendAt is Append that also records offset as job's resume point (Offset), in the same transaction:
+// a durable job's source resumes from exactly the lines that were stored.
+func (s *Store) AppendAt(job string, texts []string, ts, offset int64) error {
+	return s.append(job, texts, ts, offset)
+}
+
+// Offset is job's resume point recorded by AppendAt (0 if none).
+func (s *Store) Offset(job string) (int64, error) {
+	var n int64
+	err := s.db.QueryRow(`SELECT bytes FROM resume WHERE job=?`, job).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
+
+// append inserts texts and, if offset >= 0, records it as job's resume point, in one transaction.
+func (s *Store) append(job string, texts []string, ts, offset int64) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -283,6 +311,12 @@ func (s *Store) Append(job string, texts []string, ts int64) error {
 		}
 	}
 	stmt.Close()
+	if offset >= 0 {
+		if _, err := tx.Exec(`INSERT INTO resume(job, bytes) VALUES(?,?) ON CONFLICT(job) DO UPDATE SET bytes=excluded.bytes`, job, offset); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
 	return tx.Commit()
 }
 

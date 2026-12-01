@@ -48,6 +48,7 @@ func TestFlagsToToolArgs(t *testing.T) {
 			"--every", "10s", "--match", "ERR", "--", "npm", "run", "a b"}, "tail_start",
 			`{"owner":"T1","cmd":"npm run 'a b'","dir":"/a","env":{"A":"b=c","B":"1;2"},"shell":"zsh","login":true,"name":"web","notify_every":"10s","notify_match":"ERR"}`},
 		{[]string{"run", "--host", "vps", "--", "make 2>&1 | tee log"}, "tail_start", `{"owner":"T1","cmd":"make 2\u003e\u00261 | tee log","host":"vps"}`},
+		{[]string{"start", "--cmd", "train", "--host", "vps", "--durable"}, "tail_start", `{"owner":"T1","cmd":"train","durable":true,"host":"vps"}`},
 		{[]string{"stop", "web", "--force", "--owner", "x"}, "tail_stop", `{"owner":"x","job":"web","force":true}`},
 		{[]string{"jobs", "--all"}, "tail_jobs", `{"owner":"T1","all":true}`},
 		{[]string{"read", "--tail", "2", "web", "--grep", "-x", "--after=-1"}, "tail_read", `{"owner":"T1","job":"web","after":-1,"tail":2,"grep":"-x"}`},
