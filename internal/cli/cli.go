@@ -134,11 +134,11 @@ func (o cmdOpts) set(in *tools.StartIn) {
 type startCmd struct {
 	Name     string `placeholder:"N" help:"Job name (reference it instead of the id)."`
 	Host     string `placeholder:"H" help:"SSH host to run on (default local)."`
-	Restart  *bool  `negatable:"" help:"Restart when the source ends (default: file yes, cmd no)."`
+	Restart  *bool  `negatable:"" help:"Restart when the source ends (default: file yes, cmd and zmx no)."`
 	File     string `placeholder:"PATH" help:"File to tail; sugar for --source file. Quote '~/x' so it is the target's home." xor:"source" required:""`
 	Backlog  *int   `placeholder:"N" help:"With --file: lines of history to read first (default ${backlog})."`
 	Cmd      string `placeholder:"CMD" help:"Command to run; sugar for --source cmd." xor:"source" required:""`
-	Source   string `placeholder:"KIND" help:"Source kind." xor:"source" required:""`
+	Source   string `placeholder:"KIND" help:"Source kind: file, cmd, or zmx (observe an existing zmx session: --config '{\"session\":\"S\",\"backlog\":50}')." xor:"source" required:""`
 	Config   string `placeholder:"JSON" help:"With --source: adapter config as JSON."`
 	cmdOpts  `embed:""`
 	ownerOpt `embed:""`

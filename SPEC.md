@@ -14,7 +14,7 @@ it wakes without polling. Surfaces: CLI, MCP server (T3 Code, Claude Code), Pi e
 | 4 sink | `internal/deliver` (`stdout`, `jsonl`, `t3:THREAD`; digest text) | how one host hears a digest | sources, env |
 | 5 integration | `internal/tools` (the tail_* tools: MCP and `tool`), `internal/cli` (kong), `pi/tail-mode.ts` (shim), `skills/tail-mode/SKILL.md` | flags/params, wording, env identity | — |
 
-Adding a tmux source = one file in `source`; docker exec = one file in `transport`; a new host = one sink
+Adding a source (zmx, tmux) = one file in `source`; docker exec = one file in `transport`; a new host = one sink
 and/or integration. Only integrations read the environment; identity is `tools.EnvOwner` (trimmed
 `$T3CODE_THREAD_ID`, else `$TAIL_MODE_OWNER`) everywhere: MCP, `tool` and the CLI `--owner` default.
 
@@ -83,6 +83,7 @@ func StartNotifier(s, job string, Options) (pid int, err error) // returns at on
 | `file` | `tail -n <backlog> -F -- <path>` (backlog default 50, 0 on resume, restart on by default). `~`/`~/x` = target's home; `~user` rejected. |
 | durable `cmd` | `durable: true` (`--durable`; restart refused). See **Durable jobs**. |
 | `cmd` | `[shell, -c, script]` (shell default bash): `cd -- <dir> \|\| exit 97`, sorted `export K=V` (`PYTHONUNBUFFERED=1 NO_COLOR=1 FORCE_COLOR=0` unless set), then the command. Restart off by default. POSIX shells only. `login` (default: on for ssh, off locally) prefixes `sh -c <profile step> sh`: PATH from the last `__TM_PATH=` line of `"${SHELL:-sh}" -lic`, started in and re-`cd`-ing to the job dir so mise/direnv hooks apply (≤ 10 s via `timeout` if present, its output discarded, kept only if absolute), then exec the job shell. Exit 127 records a hint as the job's `error` (final digest line, `hint:` in read/wait headers). |
+| `zmx` | observe an existing zmx session (`{"session", "backlog"}`; backlog default 50 rows, 0 on resume; restart off by default); see "zmx source". |
 | local defaults | local transport only: empty cmd dir → caller cwd, relative dir/file → absolute; cwd unknown → error. Remote empty dir = remote home. |
 | stream | own process group; lines > 1 MiB cut; after leader exit, or SIGTERM to the group on cancel, drain ≤ 2 s then kill group. Trailing `\r` dropped, text after last `\r` kept, ANSI stripped; lines emptied by that dropped. |
 
@@ -207,3 +208,34 @@ standalone Codex CLI, hooks.
 `internal/source/tmux.go`, config `{"target": "sess:win.pane", "backlog": *int}`: backlog via
 `tmux capture-pane -p -J -S -<N>`, live via `tmux pipe-pane -o` into a stream, detach on stop. No core
 changes; reachable as `start --source tmux --config …` and MCP `source`/`config`.
+
+## zmx source
+
+`internal/source/zmx.go`, config `{"session": "<name>", "backlog": *int}` (session: one argv word, not
+starting with `-`). Observe-only: the script it runs (one `sh -c`, so ssh cleanup is unchanged; over ssh
+after the cmd profile step, since zmx is often only on the login PATH) calls only `zmx list`, `version`,
+`history` and `tail`, never `attach`/`run` (they create a missing session) or `kill`; stop kills only its
+own `zmx tail` client.
+
+- **Checks**: no `zmx` → exit 94 → job `failed: zmx not found on <target>`; session not in
+  `zmx list --short` → 95 → `failed: zmx session "S" not found on <target> (zmx socket dir …)`. The socket
+  dir follows `ZMX_DIR`, `XDG_RUNTIME_DIR`, `TMPDIR` in the job's env, so a different env hides sessions.
+- **Live**: `zmx tail S` streams the raw PTY bytes without a tty and without replaying history, but exits 0
+  after every `ZMX_TASK_COMPLETED` marker (each finished `zmx run`) and when the session dies; the script
+  re-runs it while the session is listed (a non-zero exit while listed ends the job with that code), so
+  bytes in the ms between two `zmx tail`s are lost (usually the prompt redraw). Session gone → line
+  `[tail-mode] zmx session S ended`, job `exited 0` (no exit code is invented).
+- **Backlog / seam**: the first `zmx tail` attaches first, its output held in a pipe behind a temp-file
+  gate (removed on exit/TERM); 0.2 s later `zmx history S --scrollback N | tail -n N` (N rows,
+  hard-wrapped at the session width; awk ends the unterminated cursor row and rejoins a wrapped marker
+  echo), then a seam line, the gate opens (the held burst drains within ms), and 0.1 s later a seam-end
+  line. Go drops the longest prefix of the lines between the two seam lines that equals the backlog's
+  end. So: identical repeating lines can be under-counted by at most that burst; a new line equal to the
+  backlog's end is dropped only if written in that 0.1 s; a line wider than the session in the overlap
+  does not match its wrapped rows, and then the overlap appears twice; an attach slower than 0.2 s loses
+  the lines in between.
+- **Noise**: `ZMX_TASK_COMPLETED:<id>:<rc>` lines are dropped and the `; echo ZMX_TASK_COMPLETED:<id>:$?`
+  suffix of echoed `zmx run` commands is stripped; prompts and echoed input are kept as the terminal shows
+  them. Marker exit codes are per `zmx run` task (reliable only for unquoted argv: a quoted command is typed
+  as one word and exits 127), never the job's.
+- Checked against zmx 1.4.1-dev.

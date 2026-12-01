@@ -228,7 +228,7 @@ func TestConfigValidation(t *testing.T) {
 			t.Errorf("New(%s %s) succeeded", s.Kind, s.Config)
 		}
 	}
-	if got := Kinds(); !reflect.DeepEqual(got, []string{"cmd", "file"}) {
+	if got := Kinds(); !reflect.DeepEqual(got, []string{"cmd", "file", "zmx"}) {
 		t.Fatalf("Kinds() = %q", got)
 	}
 }
