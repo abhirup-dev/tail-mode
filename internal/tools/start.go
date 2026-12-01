@@ -23,12 +23,12 @@ type StartIn struct {
 	Env         map[string]string `json:"env,omitempty" jsonschema:"cmd only: variables exported in the job's shell on the target host (the remote host for host jobs), before the command; PYTHONUNBUFFERED=1 NO_COLOR=1 FORCE_COLOR=0 unless set"`
 	Shell       string            `json:"shell,omitempty" jsonschema:"cmd only: POSIX shell to run it with, name or absolute path (default ${shell})"`
 	Login       *bool             `json:"login,omitempty" jsonschema:"cmd only: first take PATH from your shell profile on the target (default: true for host jobs, false locally)"`
-	Source      string            `json:"source,omitempty" jsonschema:"source adapter kind; use with config"`
-	Config      any               `json:"config,omitempty" jsonschema:"adapter config object, e.g. file: {path, backlog}; cmd: {cmd, dir, env, shell, login}"`
+	Source      string            `json:"source,omitempty" jsonschema:"source adapter kind (file, cmd, zmx); use with config"`
+	Config      any               `json:"config,omitempty" jsonschema:"adapter config object, e.g. file: {path, backlog}; cmd: {cmd, dir, env, shell, login}; zmx: {session, backlog} observes an existing zmx session read-only (needs zmx on the target; stop only detaches)"`
 	Host        string            `json:"host,omitempty" jsonschema:"ssh host to run on (as in your ssh config, e.g. vps or user@box); omit to run locally"`
 	Name        string            `json:"name,omitempty" jsonschema:"job name to refer to it by; names are scoped to your own jobs"`
 	Backlog     *int              `json:"backlog,omitempty" jsonschema:"file only: lines of history on start (default ${backlog}, 0 = none)"`
-	Restart     *bool             `json:"restart,omitempty" jsonschema:"restart when the source ends (default: file yes, cmd no)"`
+	Restart     *bool             `json:"restart,omitempty" jsonschema:"restart when the source ends (default: file yes, cmd and zmx no)"`
 	NotifyEvery string            `json:"notify_every,omitempty" jsonschema:"${everyDoc}"`
 	NotifyMatch string            `json:"notify_match,omitempty" jsonschema:"regex: only digest matching lines"`
 }

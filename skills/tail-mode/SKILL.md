@@ -29,6 +29,13 @@ lists their flags and defaults.
 Quote `~` (`--dir '~/app'`, `--file '~/x.log'`): unquoted, your local shell expands it to your local home
 before tail-mode sees it, which is wrong with `--host`. Locally, `--dir` defaults to your current dir.
 
+Watch an existing zmx session read-only (backlog = its last N screen rows, then live;
+stop only detaches, the session keeps running; the job ends `exited 0` with a note when the session ends):
+
+```sh
+tail-mode start --name dev --source zmx --config '{"session":"dev","backlog":50}' [--host vps]
+```
+
 `--owner O` scopes job names and new jobs (default `$T3CODE_THREAD_ID`, else `$TAIL_MODE_OWNER`;
 `--owner=` is the shared namespace).
 
@@ -66,4 +73,8 @@ The jsonl digest (`follow --deliver jsonl`) has `final` (true on the last one) a
 - Stopping kills the job's process group: a child that daemonizes (`setsid`, `nohup … &`, `docker run
   -d`, forking servers) escapes it and is not captured. Run things in the foreground.
 - Stop the jobs you started when done; do not stop other agents' jobs (`--force`).
+- zmx: `zmx run`'s `ZMX_TASK_COMPLETED` markers are dropped (task exit codes are not the job's); history
+  rows are wrapped at the session's width; a line written while `zmx tail` re-attaches after a finished
+  `zmx run` can be lost. "zmx session not found" while `zmx list` shows it: a different socket dir
+  (`ZMX_DIR`/`XDG_RUNTIME_DIR`/`TMPDIR`) in the job's environment.
 - Not yet: a `tmux` source, docker / kubectl transports.
