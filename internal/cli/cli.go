@@ -124,7 +124,7 @@ type cmdOpts struct {
 	Env     map[string]string `placeholder:"K=V" mapsep:"none" help:"With a command: export K=V before it (repeatable). PYTHONUNBUFFERED=1 NO_COLOR=1 FORCE_COLOR=0 are set unless given."`
 	Shell   string            `placeholder:"S" help:"With a command: POSIX shell to run it with, name or absolute path (default ${shell})."`
 	Login   *bool             `negatable:"" help:"With a command: first take PATH from the target user's shell profile (default: on with --host)."`
-	Durable bool              `help:"With a command on --host: run it detached there, output in a file, so it survives ssh drops and this machine's worker; stop kills it there."`
+	Durable bool              `help:"With a command on --host: run it detached there (output in ~/.cache/tail-mode/jobs/), so it survives ssh drops and this machine's worker; a later read/wait/jobs reattaches, stop kills it there."`
 }
 
 func (o cmdOpts) set(in *tools.StartIn) {

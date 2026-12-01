@@ -29,6 +29,12 @@ lists their flags and defaults.
 Quote `~` (`--dir '~/app'`, `--file '~/x.log'`): unquoted, your local shell expands it to your local home
 before tail-mode sees it, which is wrong with `--host`. Locally, `--dir` defaults to your current dir.
 
+For a long host job that must outlive your connection (training run, server on a VPS), add `--durable`
+(`durable: true` in `tail_start`): it runs detached on the host with its output in
+`~/.cache/tail-mode/jobs/<id>-<start>/{pid,log,exit}`, so ssh drops, sleep or a dead local worker never
+stop it. Output resumes without gaps or repeats, the next `wait`/`read`/`jobs` reattaches a worker that
+died, `stop` kills it on the host, and exit codes work as usual. The dirs stay there after the job ends.
+
 `--owner O` scopes job names and new jobs (default `$T3CODE_THREAD_ID`, else `$TAIL_MODE_OWNER`;
 `--owner=` is the shared namespace).
 
