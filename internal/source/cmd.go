@@ -20,6 +20,9 @@ type CmdConfig struct {
 	Env   map[string]string `json:"env,omitempty"`   // exported before cmd, over defaultEnv
 	Shell string            `json:"shell,omitempty"` // bare name or absolute path of a POSIX shell; "" = bash
 	Login *bool             `json:"login,omitempty"` // first take PATH from the target user's shell profile; nil = remote only
+	// Durable runs it detached on the target with its output in a file there, which the worker follows
+	// (see durable.go): the job outlives ssh drops and the worker.
+	Durable bool `json:"durable,omitempty"`
 }
 
 const DefaultShell = "bash"
@@ -39,6 +42,9 @@ func init() {
 		}
 		if err := c.validate(); err != nil {
 			return nil, err
+		}
+		if c.Durable {
+			return durable{command{c}}, nil
 		}
 		return command{c}, nil
 	})

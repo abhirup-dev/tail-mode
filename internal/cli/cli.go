@@ -120,14 +120,15 @@ func (o ownerOpt) caller() tools.Caller { return tools.Caller{Owner: o.Owner} }
 
 // cmdOpts are the cmd source's options, shared by start and run.
 type cmdOpts struct {
-	Dir   string            `placeholder:"D" help:"With a command: working dir (default: the current dir; remote: home). Quote '~/x' so it is the target's home."`
-	Env   map[string]string `placeholder:"K=V" mapsep:"none" help:"With a command: export K=V before it (repeatable). PYTHONUNBUFFERED=1 NO_COLOR=1 FORCE_COLOR=0 are set unless given."`
-	Shell string            `placeholder:"S" help:"With a command: POSIX shell to run it with, name or absolute path (default ${shell})."`
-	Login *bool             `negatable:"" help:"With a command: first take PATH from the target user's shell profile (default: on with --host)."`
+	Dir     string            `placeholder:"D" help:"With a command: working dir (default: the current dir; remote: home). Quote '~/x' so it is the target's home."`
+	Env     map[string]string `placeholder:"K=V" mapsep:"none" help:"With a command: export K=V before it (repeatable). PYTHONUNBUFFERED=1 NO_COLOR=1 FORCE_COLOR=0 are set unless given."`
+	Shell   string            `placeholder:"S" help:"With a command: POSIX shell to run it with, name or absolute path (default ${shell})."`
+	Login   *bool             `negatable:"" help:"With a command: first take PATH from the target user's shell profile (default: on with --host)."`
+	Durable bool              `help:"With a command on --host: run it detached there, output in a file, so it survives ssh drops and this machine's worker; stop kills it there."`
 }
 
 func (o cmdOpts) set(in *tools.StartIn) {
-	in.Dir, in.Env, in.Shell, in.Login = o.Dir, o.Env, o.Shell, o.Login
+	in.Dir, in.Env, in.Shell, in.Login, in.Durable = o.Dir, o.Env, o.Shell, o.Login, o.Durable
 }
 
 type startCmd struct {

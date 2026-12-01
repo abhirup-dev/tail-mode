@@ -23,8 +23,9 @@ type StartIn struct {
 	Env         map[string]string `json:"env,omitempty" jsonschema:"cmd only: variables exported in the job's shell on the target host (the remote host for host jobs), before the command; PYTHONUNBUFFERED=1 NO_COLOR=1 FORCE_COLOR=0 unless set"`
 	Shell       string            `json:"shell,omitempty" jsonschema:"cmd only: POSIX shell to run it with, name or absolute path (default ${shell})"`
 	Login       *bool             `json:"login,omitempty" jsonschema:"cmd only: first take PATH from your shell profile on the target (default: true for host jobs, false locally)"`
+	Durable     bool              `json:"durable,omitempty" jsonschema:"cmd only, for long host jobs (training runs, servers): run it detached on the host with its output in a file there, so it survives ssh drops and this machine's worker dying; output resumes without gaps, tail_stop kills it on the host"`
 	Source      string            `json:"source,omitempty" jsonschema:"source adapter kind; use with config"`
-	Config      any               `json:"config,omitempty" jsonschema:"adapter config object, e.g. file: {path, backlog}; cmd: {cmd, dir, env, shell, login}"`
+	Config      any               `json:"config,omitempty" jsonschema:"adapter config object, e.g. file: {path, backlog}; cmd: {cmd, dir, env, shell, login, durable}"`
 	Host        string            `json:"host,omitempty" jsonschema:"ssh host to run on (as in your ssh config, e.g. vps or user@box); omit to run locally"`
 	Name        string            `json:"name,omitempty" jsonschema:"job name to refer to it by; names are scoped to your own jobs"`
 	Backlog     *int              `json:"backlog,omitempty" jsonschema:"file only: lines of history on start (default ${backlog}, 0 = none)"`
@@ -56,12 +57,14 @@ func startOpts(in StartIn) (jobs.StartOpts, error) {
 		return o, fail(startUsage, "config needs source")
 	case in.Backlog != nil && in.File == "":
 		return o, fail("with source, put backlog in config", "backlog applies to file")
-	case (in.Dir != "" || len(in.Env) > 0 || in.Shell != "" || in.Login != nil) && in.Cmd == "":
-		return o, fail("with source, put them in config", "dir, env, shell and login apply to cmd")
+	case (in.Dir != "" || len(in.Env) > 0 || in.Shell != "" || in.Login != nil || in.Durable) && in.Cmd == "":
+		return o, fail("with source, put them in config", "dir, env, shell, login and durable apply to cmd")
+	case in.Durable && in.Restart != nil && *in.Restart:
+		return o, fail("drop restart: a durable job reconnects by itself and is never run twice", "durable and restart do not mix")
 	case in.File != "":
 		o.Spec.Kind, cfg = "file", source.FileConfig{Path: in.File, Backlog: in.Backlog}
 	case in.Cmd != "":
-		o.Spec.Kind, cfg = "cmd", source.CmdConfig{Cmd: in.Cmd, Dir: in.Dir, Env: in.Env, Shell: in.Shell, Login: in.Login}
+		o.Spec.Kind, cfg = "cmd", source.CmdConfig{Cmd: in.Cmd, Dir: in.Dir, Env: in.Env, Shell: in.Shell, Login: in.Login, Durable: in.Durable}
 	default:
 		o.Spec.Kind, cfg = in.Source, in.Config
 		if s, ok := in.Config.(string); ok { // some clients send the config object as a JSON string
@@ -180,6 +183,9 @@ func (h *handler) resolved(j store.Job) []toon.Field {
 		out = append(out, f("profile", "PATH from $SHELL -lic on the target (login: false to skip)"))
 	case j.Kind == "cmd":
 		out = append(out, f("profile", "off"))
+	}
+	if source.IsDurable(spec) {
+		out = append(out, f("durable", source.DurableDir(jobs.DurableKey(j))+" on the target: pid, log, exit (left there after it ends)"))
 	}
 	return out
 }

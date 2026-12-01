@@ -16,6 +16,7 @@ import (
 
 	"github.com/abhirup-dev/tail-mode/internal/deliver"
 	"github.com/abhirup-dev/tail-mode/internal/follow"
+	"github.com/abhirup-dev/tail-mode/internal/source"
 	"github.com/abhirup-dev/tail-mode/internal/store"
 	"github.com/abhirup-dev/tail-mode/internal/testutil"
 )
@@ -174,6 +175,8 @@ func TestBadInput(t *testing.T) {
 		{"tail_start", map[string]any{"file": "/a", "source": "file"}, "exactly one"},
 		{"tail_start", map[string]any{"cmd": "b", "config": map[string]any{}}, "config needs source"},
 		{"tail_start", map[string]any{"cmd": "b", "backlog": 0}, "backlog applies to file"},
+		{"tail_start", map[string]any{"file": "/a", "durable": true}, "durable apply to cmd"},
+		{"tail_start", map[string]any{"cmd": "b", "host": "vps", "durable": true, "restart": true}, "durable and restart"},
 		{"tail_start", map[string]any{"source": "cmd", "config": "{bad"}, "config is not valid JSON"},
 		{"tail_start", map[string]any{"cmd": "x", "dir": "/x", "notify_match": "("}, "missing closing )"},
 		{"tail_start", map[string]any{"cmd": "x", "dir": "/x", "notify_every": "1s"}, "5s"},
@@ -327,6 +330,10 @@ func TestStartHost(t *testing.T) {
 		t.Fatalf("%+v\n%s", o, out)
 	}
 	has(t, "remote home", call(t, cs, "tail_start", map[string]any{"cmd": "make", "host": "vps"}), "dir: ~ (remote home)")
+	out = call(t, cs, "tail_start", map[string]any{"cmd": "train.py", "host": "vps", "durable": true})
+	if o := last(); !source.IsDurable(o.Spec) || !strings.Contains(out, `durable: "~/.cache/tail-mode/jobs/j`) {
+		t.Fatalf("durable: %s\n%s", o.Spec.Config, out)
+	}
 }
 
 // Exec (`tail-mode tool`, the CLI) runs the same handlers as MCP: the same text. Only the Client
