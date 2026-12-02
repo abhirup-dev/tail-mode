@@ -64,7 +64,9 @@ func TestZmxClean(t *testing.T) {
 		"me$ make test; echo ZMX_TASK_COMPLETED:92f4:$?":         "me$ make test",
 		"echo one; echo ZMX_TASK_COMPLETED:d2a2:$?":              "echo one",
 		"echo ZMX_TASK_COMPLETED:d2a2:0 is a fine line to print": "echo ZMX_TASK_COMPLETED:d2a2:0 is a fine line to print",
-		"line 3": "line 3",
+		"line 3":              "line 3",
+		"me % e\becho second": "me % echo second",
+		"\bx\b\by":            "y",
 	} {
 		got, ok := zmxClean(in)
 		if (want == "") == ok || got != want {
@@ -117,6 +119,19 @@ func TestZmxBacklogRetailAndEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"h60", "me$ echo hi", "hi", "me$ ", "echo a", "a", "b", "[tail-mode] zmx session dev ended"}
+	if got := c.get(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("lines\n got %q\nwant %q", got, want)
+	}
+}
+
+// A session that ends while its last row is an unterminated prompt: the note gets its own line.
+func TestZmxEndAfterPrompt(t *testing.T) {
+	fakeZmx(t, `printf 'c\r\nme$ '; rm "$d/alive"`)
+	var c collector
+	if err := zmxSource(t, `{"session":"dev","backlog":0}`).Stream(context.Background(), local(t), false, c.emit); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"c", "me$ ", "[tail-mode] zmx session dev ended"}
 	if got := c.get(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("lines\n got %q\nwant %q", got, want)
 	}

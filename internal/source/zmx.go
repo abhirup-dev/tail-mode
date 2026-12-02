@@ -92,6 +92,7 @@ func (z zmx) Stream(ctx context.Context, t transport.Transport, resumed bool, em
 	var (
 		sockets string
 		seam    zmxSeam
+		ended   = "[tail-mode] zmx session " + z.Session + " ended"
 	)
 	err := stream(ctx, t, z.argv(t.Target() != "", resumed), func(lines []string) {
 		var out []string
@@ -103,6 +104,12 @@ func (z zmx) Stream(ctx context.Context, t transport.Transport, resumed bool, em
 				seam.open = true
 			case l == zmxSeamEndLine:
 				out = append(out, seam.flush()...)
+			case l != ended && strings.HasSuffix(l, ended):
+				// the session's last row had no newline (a prompt): split the note off it
+				if l, ok := zmxClean(strings.TrimSuffix(l, ended)); ok && strings.TrimSpace(l) != "" {
+					out = append(out, seam.push(l)...)
+				}
+				out = append(out, ended)
 			default:
 				if l, ok := zmxClean(l); ok {
 					out = append(out, seam.push(l)...)
@@ -205,9 +212,21 @@ var (
 	zmxSuffix = regexp.MustCompile(`; echo ZMX_TASK_COMPLETED:[0-9a-f]+:\$\?$`)
 )
 
-// zmxClean drops `zmx run`'s completion marker lines and strips the marker echo it appends to the typed
-// command. Prompts and echoed input are kept: they are what the terminal shows.
+// zmxClean applies backspaces (a shell's line editor redraws typed input with them), drops `zmx run`'s
+// completion marker lines and strips the marker echo it appends to the typed command. Prompts and echoed
+// input are kept: they are what the terminal shows.
 func zmxClean(l string) (string, bool) {
+	if strings.IndexByte(l, '\b') >= 0 {
+		r := make([]rune, 0, len(l))
+		for _, c := range l {
+			if c != '\b' {
+				r = append(r, c)
+			} else if len(r) > 0 {
+				r = r[:len(r)-1]
+			}
+		}
+		l = string(r)
+	}
 	if zmxMarker.MatchString(l) {
 		return "", false
 	}
