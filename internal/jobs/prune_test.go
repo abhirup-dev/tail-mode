@@ -109,6 +109,11 @@ func TestPruneRules(t *testing.T) {
 	fakeDir(t, root, "ja00002-1", "", -1, "", 0)
 	fakeDir(t, root, "ja00003-1", "", 0, "a\n", old)
 	knownRow(t, s, "ja00003-1", "running", 2)
+	fakeDir(t, root, "ja00004-1", "dead", 0, "a\n", old) // live row naming the host another way (root@vps vs vps)
+	if err := s.CreateJob(store.Job{ID: "ja00004", Kind: "cmd", Transport: "ssh", Target: "elsewhere", Status: "running", StartedAt: 1,
+		Spec: `{"kind":"cmd","config":{"cmd":"x","durable":true}}`}); err != nil {
+		t.Fatal(err)
+	}
 	// Rule 2: ended, known, fully stored → removed at once (also with the offset past a log without "\n").
 	fakeDir(t, root, "jb00001-1", "dead", 0, "a\nb\n", 0)
 	knownRow(t, s, "jb00001-1", "exited", 4)
@@ -147,7 +152,7 @@ func TestPruneRules(t *testing.T) {
 		"jc00006-1 unknown to this tail-mode, 8d old",
 		"jc00008-1 lost (no exit status, pid gone), 8d old",
 	}
-	wantKept := map[string]int{KeptRunning: 3, KeptPartial: 1, KeptYoung: 3}
+	wantKept := map[string]int{KeptRunning: 4, KeptPartial: 1, KeptYoung: 3}
 	wantOthers := []string{"README", "j12-34-5", "jd00001-1", "jf00001-1", "jzz-1", "notes"}
 
 	// Rule 5: a dry run reports exactly that and deletes nothing.
@@ -177,7 +182,7 @@ func TestPruneRules(t *testing.T) {
 	for _, e := range ents {
 		left = append(left, e.Name())
 	}
-	wantLeft := slices.Sorted(slices.Values(append([]string{"ja00001-1", "ja00002-1", "ja00003-1", "jc00001-1", "jc00003-1", "jc00005-1", "jc00007-2"}, wantOthers...)))
+	wantLeft := slices.Sorted(slices.Values(append([]string{"ja00001-1", "ja00002-1", "ja00003-1", "ja00004-1", "jc00001-1", "jc00003-1", "jc00005-1", "jc00007-2"}, wantOthers...)))
 	if !slices.Equal(left, wantLeft) {
 		t.Fatalf("left %q\nwant %q", left, wantLeft)
 	}
@@ -191,7 +196,7 @@ func TestPruneRules(t *testing.T) {
 		t.Fatalf("second prune removed %v", rep.Pruned)
 	}
 	rep, _ = Prune(context.Background(), s, tr, PruneOpts{})
-	if got := len(rep.Pruned); got != 4 || rep.Kept[KeptRunning] != 3 {
+	if got := len(rep.Pruned); got != 4 || rep.Kept[KeptRunning] != 4 {
 		t.Fatalf("older_than 0: pruned %q kept %v", keys(rep.Pruned), rep.Kept)
 	}
 }

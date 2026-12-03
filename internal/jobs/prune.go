@@ -121,8 +121,10 @@ type known struct {
 	stored int64
 }
 
-// knownJob looks key up in s: a job of this store is one whose id, start time, transport and target all
-// match (ids are short; a key from another state dir can share an id). nil = unknown here.
+// knownJob looks key up in s (nil = unknown here). A live durable row with this key (id + start ms) keeps
+// the dir whatever target it names: the same host may be reached as vps, root@vps or an IP. Only a row
+// that also matches transport and target counts as storing this dir's log (ids are short; a key from
+// another state dir can share an id).
 func knownJob(s *store.Store, t transport.Transport, key string) (*known, error) {
 	id, _, _ := strings.Cut(key, "-")
 	j, err := s.GetJob(id, "")
@@ -132,7 +134,13 @@ func knownJob(s *store.Store, t transport.Transport, key string) (*known, error)
 	if err != nil {
 		return nil, err
 	}
-	if DurableKey(j) != key || j.Transport != t.Name() || j.Target != t.Target() || !durable(j) {
+	if DurableKey(j) != key || !durable(j) {
+		return nil, nil
+	}
+	if store.Live(j.Status) {
+		return &known{live: true}, nil
+	}
+	if j.Transport != t.Name() || j.Target != t.Target() {
 		return nil, nil
 	}
 	off, err := s.Offset(j.ID)
