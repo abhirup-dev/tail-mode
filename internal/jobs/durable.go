@@ -59,12 +59,17 @@ func runDurable(ctx context.Context, s *store.Store, j store.Job, spec source.Sp
 		backoff.WithMaxElapsedTime(0)) // never give up reconnecting
 	for attempt := 1; ; attempt++ {
 		began := time.Now()
-		end, err := d.Follow(srcCtx, t, DurableKey(j), off, emit)
+		// Only this job's first worker, before anything was stored, may launch it: a reattach or a resume
+		// that finds the dir missing (pruned, deleted) must not run the command a second time.
+		end, err := d.Follow(srcCtx, t, DurableKey(j), off, !reattach && off == 0, emit)
 		switch {
 		case appendErr != nil:
 			return fail(appendErr)
 		case ctx.Err() != nil:
 			return nil
+		case end != nil && end.Gone:
+			return finish("failed", 0, "its dir "+source.DurableDir(DurableKey(j))+" is gone on "+where+
+				" (pruned or deleted); not relaunched, so the command never runs twice")
 		case end != nil && end.Lost:
 			return finish("failed", 0, "the job vanished on "+where+" without an exit status (killed with SIGKILL, or the host rebooted)")
 		case end != nil:

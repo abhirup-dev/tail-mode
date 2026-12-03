@@ -25,21 +25,23 @@ import (
 // once it has ended, exit (its exit status).
 type Durable interface {
 	Source
-	// Follow launches the job under key unless that was already done (mkdir of its dir is the claim, so it
-	// never runs twice), then streams its log from byte offset. emit gets each batch of lines with the
+	// Follow launches the job under key if launch is set and that was not already done (mkdir of its dir is
+	// the claim, so it never runs twice); without launch, a missing dir ends it as Gone (pruned or deleted:
+	// the command is never run again). Then it streams its log from byte offset. emit gets each batch of lines with the
 	// offset just past them; storing both together makes a resume exact. Follow returns the job's End
 	// once its exit status exists and the log is drained, or (nil, err) when the link dropped (ctx.Err()
 	// when cancelled): call it again with the last emitted offset.
-	Follow(ctx context.Context, t transport.Transport, key string, offset int64, emit func(lines []string, offset int64)) (*End, error)
+	Follow(ctx context.Context, t transport.Transport, key string, offset int64, launch bool, emit func(lines []string, offset int64)) (*End, error)
 	// Kill ends the job under key: SIGTERM to its process group, SIGKILL after ~5 s.
 	Kill(ctx context.Context, t transport.Transport, key string) error
 }
 
-// End is how a durable job ended: its exit status, or Lost when its process is gone without one (killed
-// with SIGKILL, or the host rebooted).
+// End is how a durable job ended: its exit status, Lost when its process is gone without one (killed
+// with SIGKILL, or the host rebooted), or Gone when its dir is missing on a follow that may not launch.
 type End struct {
 	Code int
 	Lost bool
+	Gone bool
 }
 
 // DurableDir is where the job under key lives on its target ("~" = the target user's home).
@@ -65,15 +67,17 @@ const jobWrapper = `d=$1; shift; echo $$ >"$d/pid.tmp" && mv "$d/pid.tmp" "$d/pi
 	`b=; command -v stdbuf >/dev/null 2>&1 && b='stdbuf -oL -eL'; ` +
 	`$b "$@" </dev/null >>"$d/log" 2>&1; echo $? >"$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"`
 
-// followScript is Follow's remote side; its args are key, offset, nonce, jobWrapper, then the job's argv.
-// It launches the job if its dir does not exist yet (setsid, else perl's POSIX::setsid: the job must
+// followScript is Follow's remote side; its args are key, offset, launch (1/0), nonce, jobWrapper, then the
+// job's argv. Without launch, a missing dir prints the end marker "… gone". It launches the job if its dir
+// does not exist yet (setsid, else perl's POSIX::setsid: the job must
 // leave the link's process group, which is reaped when the link goes), then every ~0.5 s sends the
 // log's new bytes. Once exit exists (or pid names a dead process and there is still no exit: lost) and
 // the log is drained, it ends the last line if needed and prints the end marker "__TM_<nonce> exit N"
 // (or "… lost"), which the job's own output cannot forge.
-const followScript = `r="$HOME/.cache/tail-mode/jobs"; d="$r/$1"; o=$2; e="__TM_$3"; w=$4; shift 4
+const followScript = `r="$HOME/.cache/tail-mode/jobs"; d="$r/$1"; o=$2; l=$3; e="__TM_$4"; w=$5; shift 5
 end() { [ -n "$(tail -c 1 "$d/log" 2>/dev/null)" ] && echo; echo "$e $1"; exit 0; }
 if [ ! -d "$d" ]; then
+  [ "$l" = 1 ] || { echo "$e gone"; exit 0; }
   command -v setsid >/dev/null 2>&1 || command -v perl >/dev/null 2>&1 || { echo "tail-mode: a durable job needs setsid or perl on the host"; echo "$e exit 126"; exit 0; }
   mkdir -p "$r" || { echo "tail-mode: cannot create $r"; echo "$e exit 126"; exit 0; }
   if mkdir "$d" 2>/dev/null; then
@@ -107,12 +111,16 @@ if [ -n "$p" ]; then
 fi
 [ -e "$d/exit" ] || { echo 137 >"$d/exit.tmp" && mv "$d/exit.tmp" "$d/exit"; }`
 
-func (d durable) Follow(ctx context.Context, t transport.Transport, key string, offset int64, emit func([]string, int64)) (*End, error) {
+func (d durable) Follow(ctx context.Context, t transport.Transport, key string, offset int64, launch bool, emit func([]string, int64)) (*End, error) {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	nonce := hex.EncodeToString(b)
 	marker := "__TM_" + nonce + " "
-	argv := append([]string{"sh", "-c", followScript, "sh", key, strconv.FormatInt(offset, 10), nonce, jobWrapper},
+	l := "0"
+	if launch {
+		l = "1"
+	}
+	argv := append([]string{"sh", "-c", followScript, "sh", key, strconv.FormatInt(offset, 10), l, nonce, jobWrapper},
 		d.argv(t.Target() != "")...)
 
 	inR, inW, err := os.Pipe()
@@ -221,8 +229,11 @@ func (d durable) Kill(ctx context.Context, t transport.Transport, key string) er
 	return err
 }
 
-// parseEnd reads the end marker's text: "exit N" or "lost".
+// parseEnd reads the end marker's text: "exit N", "gone" or "lost".
 func parseEnd(s string) *End {
+	if s == "gone" {
+		return &End{Gone: true}
+	}
 	if code, ok := strings.CutPrefix(s, "exit "); ok {
 		if n, err := strconv.Atoi(code); err == nil {
 			return &End{Code: n}

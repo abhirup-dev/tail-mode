@@ -184,9 +184,11 @@ with `triggerTurn` (not registered notifiers).
   alive; a job whose launch dies before writing `pid` is followed forever; jobs started in the
   background inherit SIGINT ignored (as with the normal ssh wrapper).
 - Prune only knows this state dir's rows. A dir whose job is still followed from another machine or another
-  `TAIL_MODE_HOME` looks unknown here; once it is pruned (older than `older_than`), that follower's next
-  connect finds no dir and launches the command again. Prune each host from the tail-mode that started its
-  jobs, or keep `older_than` above how long such jobs run.
+  `TAIL_MODE_HOME` looks unknown here and can be pruned once older than `older_than`. Only a job's first
+  worker, before anything was stored (`!reattach && offset == 0`), may launch it; any other follow that
+  finds the dir missing ends the job `failed` ("dir … is gone … not relaunched"), so a prune or a manual
+  delete never runs the command twice. Left open: that first worker, still reconnecting with nothing
+  stored, of a job that already ended and was pruned elsewhere.
 
 ## Durable jobs
 

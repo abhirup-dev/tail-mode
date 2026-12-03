@@ -60,11 +60,11 @@ func TestDurableResumesWithoutRelaunch(t *testing.T) {
 		testutil.WaitFor(t, 10*time.Second, func() bool { l, _ := c.get(); return len(l) >= 2 })
 		cancel() // the link drops mid-job
 	}()
-	if end, err := d.Follow(ctx, local(t), "k1", 0, c.emit); end != nil || err != context.Canceled {
+	if end, err := d.Follow(ctx, local(t), "k1", 0, true, c.emit); end != nil || err != context.Canceled {
 		t.Fatalf("first follow: %+v %v", end, err)
 	}
 	_, off := c.get()
-	end, err := d.Follow(context.Background(), local(t), "k1", off, c.emit)
+	end, err := d.Follow(context.Background(), local(t), "k1", off, true, c.emit)
 	if err != nil || end == nil || end.Code != 3 || end.Lost {
 		t.Fatalf("second follow: %+v %v", end, err)
 	}
@@ -80,7 +80,7 @@ func TestDurableResumesWithoutRelaunch(t *testing.T) {
 	}
 	// An ended job is drained again from any offset, never relaunched.
 	var again offsetCollector
-	if end, err := d.Follow(context.Background(), local(t), "k1", 30, again.emit); err != nil || end == nil || end.Code != 3 {
+	if end, err := d.Follow(context.Background(), local(t), "k1", 30, true, again.emit); err != nil || end == nil || end.Code != 3 {
 		t.Fatalf("follow after end: %+v %v", end, err)
 	}
 	if l, _ := again.get(); !reflect.DeepEqual(l, []string{"line6"}) {
@@ -88,10 +88,27 @@ func TestDurableResumesWithoutRelaunch(t *testing.T) {
 	}
 }
 
+// A follow that may not launch (a reattach or resume) and finds the dir missing (pruned) ends Gone and
+// never runs the command again.
+func TestDurableMissingDirIsNotRelaunched(t *testing.T) {
+	d, home := durableSource(t, `echo run >>"$HOME/runs"; echo hi`)
+	var c offsetCollector
+	end, err := d.Follow(context.Background(), local(t), "k", 0, false, c.emit)
+	if err != nil || end == nil || !end.Gone {
+		t.Fatalf("follow: %+v %v", end, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "runs")); !os.IsNotExist(err) {
+		t.Fatalf("the command ran: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cache/tail-mode/jobs/k")); !os.IsNotExist(err) {
+		t.Fatalf("the dir was created: %v", err)
+	}
+}
+
 func TestDurableCleansLinesAndEndsLastLine(t *testing.T) {
 	d, _ := durableSource(t, `printf 'a\r\nb\033[0m\n\n\033[0m\nlast'`)
 	var c offsetCollector
-	end, err := d.Follow(context.Background(), local(t), "k", 0, c.emit)
+	end, err := d.Follow(context.Background(), local(t), "k", 0, true, c.emit)
 	if err != nil || end == nil || end.Code != 0 {
 		t.Fatalf("follow: %+v %v", end, err)
 	}
@@ -138,7 +155,7 @@ func TestDurableKill(t *testing.T) {
 	}
 	done := make(chan res, 1)
 	go func() {
-		end, err := d.Follow(context.Background(), local(t), "k", 0, c.emit)
+		end, err := d.Follow(context.Background(), local(t), "k", 0, true, c.emit)
 		done <- res{end, err}
 	}()
 	testutil.WaitFor(t, 10*time.Second, func() bool { l, _ := c.get(); return len(l) == 1 })
@@ -167,7 +184,7 @@ func TestDurableLost(t *testing.T) {
 	d, home := durableSource(t, `sleep 30`)
 	done := make(chan *End, 1)
 	go func() {
-		end, _ := d.Follow(context.Background(), local(t), "k", 0, func([]string, int64) {})
+		end, _ := d.Follow(context.Background(), local(t), "k", 0, true, func([]string, int64) {})
 		done <- end
 	}()
 	_ = syscall.Kill(-jobPID(t, home, "k"), syscall.SIGKILL) // the wrapper too: no exit status
