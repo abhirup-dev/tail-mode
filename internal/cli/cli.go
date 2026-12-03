@@ -46,6 +46,7 @@ type root struct {
 	Follow followCmd `cmd:"" help:"Stream digests of a job's new lines until it ends."`
 	Wait   waitCmd   `cmd:"" help:"Wait for a matching line (exit 0; 3 on timeout; 4 if the job ended)."`
 	Notify notifyCmd `cmd:"" help:"Push digests of a job to this T3 thread (tail_notify)."`
+	Prune  pruneCmd  `cmd:"" help:"Clean up durable job dirs on one target: --host H, or this machine (tail_prune)."`
 	MCP    mcpCmd    `cmd:"" name:"mcp" help:"Run the stdio MCP server."`
 	Tool   toolCmd   `cmd:"" hidden:"" help:"Run one MCP tool (tail-mode tool --list | tail-mode tool NAME [JSON|-] [--client pi])."`
 	Job    jobCmd    `cmd:"" name:"_job" hidden:"" help:"Internal: run a job's worker."`
@@ -124,7 +125,7 @@ type cmdOpts struct {
 	Env     map[string]string `placeholder:"K=V" mapsep:"none" help:"With a command: export K=V before it (repeatable). PYTHONUNBUFFERED=1 NO_COLOR=1 FORCE_COLOR=0 are set unless given."`
 	Shell   string            `placeholder:"S" help:"With a command: POSIX shell to run it with, name or absolute path (default ${shell})."`
 	Login   *bool             `negatable:"" help:"With a command: first take PATH from the target user's shell profile (default: on with --host)."`
-	Durable bool              `help:"With a command on --host: run it detached there (output in ~/.cache/tail-mode/jobs/), so it survives ssh drops and this machine's worker; a later read/wait/jobs reattaches, stop kills it there."`
+	Durable bool              `help:"With a command on --host: run it detached there (output in ~/.cache/tail-mode/jobs/), so it survives ssh drops and this machine's worker; a later read/wait/jobs reattaches, stop kills it there; the dir stays until prune."`
 }
 
 func (o cmdOpts) set(in *tools.StartIn) {
@@ -263,6 +264,18 @@ func (c *searchCmd) Run() error { return runTool(c) }
 
 func (c *searchCmd) tool() (string, any) {
 	return "tail_search", tools.SearchIn{Caller: c.caller(), Query: strings.Join(c.Query, " "), Job: c.Job, All: c.All, Since: c.Since, Limit: c.Limit}
+}
+
+type pruneCmd struct {
+	Host      string `placeholder:"H" help:"SSH host whose durable job dirs to clean up (default this machine)."`
+	OlderThan string `default:"${pruneAge}" placeholder:"D" help:"Remove dirs of unknown, lost or not fully stored jobs once older than this, e.g. 7d, 36h. Running jobs are always kept; ended jobs fully stored here are always removed."`
+	DryRun    bool   `help:"Report what would be removed; delete nothing."`
+}
+
+func (c *pruneCmd) Run() error { return runTool(c) }
+
+func (c *pruneCmd) tool() (string, any) {
+	return "tail_prune", tools.PruneIn{Host: c.Host, OlderThan: c.OlderThan, DryRun: c.DryRun}
 }
 
 type sqlCmd struct {

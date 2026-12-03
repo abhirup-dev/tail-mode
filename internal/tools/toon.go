@@ -52,6 +52,14 @@ func newTable(key string, rows any, n int) table {
 
 func (t table) header(shown int) string { return fmt.Sprintf("%s[%d]%s", t.key, shown, t.head) }
 
+// String is the whole table (no budget), for small side tables.
+func (t table) String() string {
+	if len(t.rows) == 0 {
+		return ""
+	}
+	return t.header(len(t.rows)) + "\n" + strings.Join(t.rows, "\n") + "\n"
+}
+
 // render puts head first (it starts with the data note where log text follows), then the table's rows
 // until the budget, then the footer for the rows actually shown. The footer is never cut.
 func render(head string, t table, footer func(shown int) string) string {

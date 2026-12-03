@@ -55,6 +55,8 @@ func TestFlagsToToolArgs(t *testing.T) {
 		{[]string{"search", "--since", "1h", "--", "-foo", "bar"}, "tail_search", `{"owner":"T1","query":"-foo bar","since":"1h"}`},
 		{[]string{"sql", "select", "1", "--limit", "5"}, "tail_sql", `{"query":"select 1","limit":5}`},
 		{[]string{"wait", "web", "--until", "ready"}, "tail_wait", `{"owner":"T1","job":"web","until":"ready","timeout":"30m0s","after":-1}`},
+		{[]string{"prune", "--host", "vps", "--dry-run"}, "tail_prune", `{"host":"vps","older_than":"7d","dry_run":true}`},
+		{[]string{"prune", "--older-than", "36h"}, "tail_prune", `{"older_than":"36h"}`},
 		{[]string{"notify", "web"}, "tail_notify", `{"owner":"T1","job":"web"}`},
 		{[]string{"notify", "web", "--every", "10s", "--match", "E", "--after", "0"}, "tail_notify", `{"owner":"T1","job":"web","every":"10s","match":"E","after":0}`},
 	} {

@@ -185,7 +185,7 @@ func (h *handler) resolved(j store.Job) []toon.Field {
 		out = append(out, f("profile", "off"))
 	}
 	if source.IsDurable(spec) {
-		out = append(out, f("durable", source.DurableDir(jobs.DurableKey(j))+" on the target: pid, log, exit (left there after it ends)"))
+		out = append(out, f("durable", source.DurableDir(jobs.DurableKey(j))+" on the target: pid, log, exit (left there after it ends; tail_prune cleans up)"))
 	}
 	return out
 }

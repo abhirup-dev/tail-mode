@@ -109,7 +109,7 @@ func TestRenderOversizedRow(t *testing.T) {
 	}
 }
 
-var cliMention = regexp.MustCompile("`?tail-mode (run|start|stop|jobs|read|search|sql|follow|wait|notify|mcp)\\b")
+var cliMention = regexp.MustCompile("`?tail-mode (run|start|stop|jobs|read|search|sql|follow|wait|notify|prune|mcp)\\b")
 
 // The schemas: identity never comes from params (no thread), MCP takes only host (no transport/target),
 // every tool takes owner, unknown params are refused; descriptions carry the guidance and name only
@@ -128,7 +128,7 @@ func TestSchemas(t *testing.T) {
 		_ = json.Unmarshal(b, &schema)
 		_, owner := schema.Properties["owner"]
 		_, host := schema.Properties["host"]
-		if !owner || host != (tool.Name == "tail_start") || schema.Properties["thread"] != nil || schema.Properties["transport"] != nil || schema.Properties["target"] != nil {
+		if !owner || host != (tool.Name == "tail_start" || tool.Name == "tail_prune") || schema.Properties["thread"] != nil || schema.Properties["transport"] != nil || schema.Properties["target"] != nil {
 			t.Errorf("%s params: %v", tool.Name, slices.Sorted(maps.Keys(schema.Properties)))
 		}
 		d, _ := json.Marshal(tool)
@@ -142,7 +142,7 @@ func TestSchemas(t *testing.T) {
 			has(t, "tail_wait", tool.Description, "Required: job, until", "prefer tail_notify")
 		}
 	}
-	if want := []string{"tail_jobs", "tail_notify", "tail_read", "tail_search", "tail_sql", "tail_start", "tail_stop", "tail_wait"}; !slices.Equal(names, want) {
+	if want := []string{"tail_jobs", "tail_notify", "tail_prune", "tail_read", "tail_search", "tail_sql", "tail_start", "tail_stop", "tail_wait"}; !slices.Equal(names, want) {
 		t.Errorf("tools %v, want %v", names, want)
 	}
 	canon := func(v any) string { // through any, so key order does not matter

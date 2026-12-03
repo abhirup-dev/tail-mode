@@ -54,6 +54,7 @@ var Vars = map[string]string{
 	"sqlLimit":    strconv.Itoa(store.QueryLimit),
 	"sqlTimeout":  store.QueryTimeout.String(),
 	"wait":        waitDefault.String(),
+	"pruneAge":    jobs.FormatAge(jobs.DefaultPruneAge),
 	"maxWait":     MCP.MaxWait.String(),
 	"everyDoc": fmt.Sprintf("minimum time between digests (default %s, min %s); matches are sent as soon as that allows",
 		follow.DefaultEvery, follow.MinEvery),
@@ -278,6 +279,12 @@ func (h *handler) tools() []Tool {
 			"exit_code,error,started_at,ended_at,describe,...), lines(id,job,ts,text), notifiers(job,deliver,pid). Not scoped to you: "+
 			"filter on jobs.owner (tail_jobs shows yours). "+deliver.DataNote,
 			h.sql),
+		tool("tail_prune", "Clean up the dirs durable jobs leave on their target (~/.cache/tail-mode/jobs/ on the ssh host, or this machine "+
+			"without host); nothing is deleted automatically. Per dir: a running job is always kept; an ended job whose output is fully "+
+			"stored here is removed; anything else (jobs unknown to this tail-mode, lost, or not fully stored) only once older than "+
+			"older_than (default ${pruneAge}). Only job dirs are ever removed; other entries are reported. One target per call; "+
+			"dry_run reports without deleting.",
+			h.prune),
 	}
 }
 
