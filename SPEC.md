@@ -37,6 +37,7 @@ func Start(*store.Store, StartOpts) (store.Job, error)
 func Stop(s, ref, owner string, force bool) (store.Job, error) // *NotOwnerError; an error if the worker keeps its lock
 func Status(s, j) string; func Refresh(s, j) (store.Job, error); func List(s, owner string, all bool) ([]store.Job, error)
 func DurableKey(j) string // "<id>-<started_at>": the job's dir on its target (Status revives a durable job's dead worker)
+func Prune(ctx, s, t, PruneOpts{OlderThan, DryRun}) (PruneReport, error) // durable dirs on t's target; see Durable jobs
 // source (durable cmd; optional interface, the worker uses it instead of Stream)
 type Durable interface{ Source; Follow(ctx, t, key, offset, emit func([]string, int64)) (*End, error); Kill(ctx, t, key) error }
 // follow
@@ -102,6 +103,7 @@ and ssh, so `--host` is the only transport flag.
 | `stop <job>` / `jobs` | `tail_stop` / `tail_jobs` | `[--force]` / `[--all]` |
 | `read <job>` / `search <fts>` / `sql <select>` | `tail_read` / `tail_search` / `tail_sql` | the tool's params as flags |
 | `wait <job>` | `tail_wait` | `--until RE [--timeout 30m] [--after -1]` (-1 = from now, as the recipe expects) |
+| `prune` | `tail_prune` | `[--host H] [--older-than 7d] [--dry-run]`; one target per call (no `--host` = this machine) |
 | `notify <job>` | `tail_notify` | `[--every D] [--match RE] [--after ID]`; to `t3:$T3CODE_THREAD_ID`, else the recipe |
 | `follow <job>` | — | `[--every D] [--match RE] [--max-lines 10] [--after -1] [--deliver stdout\|jsonl\|t3:ID]` |
 | `mcp`, `_job <id>` | — | stdio MCP server; internal worker |
@@ -130,6 +132,7 @@ the CLI's owner wins over the env thread and its cwd is the caller's; MCP and Pi
 | `tail_stop` | `job, force?` | ended job → `already exited 3 (no-op)` |
 | `tail_notify` | `job, every?, match?, after?` | replaces any notifier for this job and destination, including tail_start's (said only in its description) |
 | `tail_sql` | `query, limit?` | one read-only statement, time-capped, unscoped |
+| `tail_prune` | `host?, older_than?, dry_run?` | `prune: removed N dirs on H · freed S` (or `dry run · would remove …`), `kept: N · R running · …`, `pruned[N]{dir,reason,size}`, `skipped`, `not_job_dirs`; nothing → `prune: nothing to remove on H` + kept; unreachable host → error + ssh hint. `owner` is accepted and ignored |
 
 - **Identity**: read from the env once per process (one `tail-mode mcp` per caller env under MCPorter's
   stdio bridge). Owner = `EnvOwner` (T3 thread, else `$TAIL_MODE_OWNER`, which the Pi extension sets to
@@ -180,6 +183,10 @@ with `triggerTurn` (not registered notifiers).
 - Durable: liveness is `kill -0 <pid>`, so after a host reboot a recycled pid can keep a lost job looking
   alive; a job whose launch dies before writing `pid` is followed forever; jobs started in the
   background inherit SIGINT ignored (as with the normal ssh wrapper).
+- Prune only knows this state dir's rows. A dir whose job is still followed from another machine or another
+  `TAIL_MODE_HOME` looks unknown here; once it is pruned (older than `older_than`), that follower's next
+  connect finds no dir and launches the command again. Prune each host from the tail-mode that started its
+  jobs, or keep `older_than` above how long such jobs run.
 
 ## Durable jobs
 
@@ -189,18 +196,19 @@ it works locally too.
 
 | Piece | How |
 |---|---|
-| Layout | `~/.cache/tail-mode/jobs/<id>-<started_at ms>/` on the target: `pid` (= pgid), `log` (stdout+stderr, `stdbuf -oL -eL` where present), `exit` (status; temp file + rename). The start time keeps keys unique across state dirs sharing a host. Left in place after the job ends (no prune). |
+| Layout | `~/.cache/tail-mode/jobs/<id>-<started_at ms>/` on the target: `pid` (= pgid), `log` (stdout+stderr, `stdbuf -oL -eL` where present), `exit` (status; temp file + rename). The start time keeps keys unique across state dirs sharing a host. Left in place after the job ends; only an explicit prune removes them. |
 | Launch | The follow script `mkdir`s the job dir: that is the claim, so a job runs at most once, however often it is followed. Then `setsid` (else `perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV'`; neither → exit 126) runs a wrapper that writes `pid`, ignores HUP, traps INT/TERM (so a group kill still records `exit`, e.g. 143), and runs the same argv as a normal cmd (cd, env, login profile step). |
 | Follow | One ssh per connection (normal remote wrapper: stdin-EOF watchdog kills the follower, not the job). Every ~0.5 s it sends the log bytes past the offset (`tail -c +N \| head -c M`). When `exit` exists (or `pid` is dead with no `exit`: lost) and the log is drained, it ends the last line and prints `__TM_<nonce> exit N` / `… lost` (random per connection, so job output cannot forge it). |
 | Resume | The local reader counts raw bytes per complete line (before ANSI/`\r` cleaning; dropped lines count), holds back a partial last line, and emits each batch with the offset past it; `AppendAt` stores both atomically. A reconnect or new worker restarts from `resume.bytes`: no gaps, no repeats. |
 | Link drop | Follow returns without an end; the worker writes `[tail-mode] link lost: …; reconnecting (attempt N)` and retries with the restart backoff (1 s → 30 s, forever). |
 | End | `exit N` → `exited N` (exit 127 hint as usual), so `tail_wait`, final digests and exit codes are unchanged; `lost` → `failed`. |
 | Worker death | SIGTERM/SIGINT (other than via Stop) ends the worker but leaves the row `running`. `jobs.Status` on a running durable row without a lock detaches a new `_job` (no daemon: any read, wait, jobs list or notifier poll does it) and reports `running` once the lock is held; `Run` then `Reattach`es (pid update) instead of `Claim`, and writes `[tail-mode] reattached …`. `List` never persists `lost` for it. |
+| Prune | `jobs.Prune` (`tail_prune`, `prune`), one target per call, never automatic. A read-only scan script (`source.ScanDurable`) lists the jobs root with, per `<key>` dir: `exit` present, pid state (`kill -0`: alive/dead/none), `log` size, newest mtime of the dir and its files and `date +%s` (both the target's clock; GNU `stat -c %Y`, else BSD `stat -f %m`; unknown = new), `du -sk`. Each dir is decided alone: **kept** if running (no `exit` and a live pid, or neither `exit` nor `pid` for under 1 min: a launch), or if its row here is still `starting`/`running` (its worker's next Follow would `mkdir` and launch it again); **removed at once** if it has `exit`, its row here matches (id, started_at, transport, target, durable) and `resume.bytes` ≥ the log size (≥: the follow script ends an unterminated last line on stdout, not in the file); **otherwise** (unknown here, lost, not fully stored) removed only once older than `older_than` (default 7d; `Nd` or a Go duration). Rows are read raw (no `Status`, so no revive). One remove script gets only names; it builds the root itself (`$HOME/.cache/tail-mode/jobs`, refused if `$HOME` is empty or the root is a symlink), and per name re-checks the key shape (`^j[0-9a-f]+-[0-9]+$` as `case` patterns), that it is a real dir and not a symlink, and rule 1, before deleting `"$r/$n"` recursively; it reports removed/skipped per name, and only removed dirs count as freed. Other entries in the root are reported (`not_job_dirs`), never touched. `dry_run` runs the scan and decision only. |
 | Stop | `Kill` over the transport first (TERM to `-pgid`, ≤ 5 s, KILL; writes `exit` 137 if the wrapper died too); on failure the job stays running and attached. Then the row is marked `stopped` (over an `exited` the worker may have just written), then the worker is terminated. |
 
 ## Out of scope
 
-Prune of durable job dirs, retention, rotation-aware resume of `file` sources, redaction, docker/kubectl transports, VictoriaLogs, MCP Events,
+Automatic prune or retention, rotation-aware resume of `file` sources, redaction, docker/kubectl transports, VictoriaLogs, MCP Events,
 standalone Codex CLI, hooks.
 
 ## Planned: tmux source

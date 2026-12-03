@@ -23,7 +23,7 @@ tail-mode run --host vps --dir '~/app' --env PORT=8080 -- ./serve.sh
 After `--`, one argument is a verbatim shell command (`run -- 'make 2>&1 | tee build.log'`); several are
 shell-quoted and joined. `--until RE [--timeout 30m]` blocks: exit 0 on a match, 3 on timeout, 4 if the
 job ended (it keeps running). `--every`/`--match` notify from the job's first line. Other commands:
-`start`, `stop`, `jobs`, `read`, `search`, `sql`, `wait`, `notify`, `follow`; `tail-mode <cmd> --help`
+`start`, `stop`, `jobs`, `read`, `search`, `sql`, `wait`, `notify`, `follow`, `prune`; `tail-mode <cmd> --help`
 lists their flags and defaults.
 
 Quote `~` (`--dir '~/app'`, `--file '~/x.log'`): unquoted, your local shell expands it to your local home
@@ -33,7 +33,8 @@ For a long host job that must outlive your connection (training run, server on a
 (`durable: true` in `tail_start`): it runs detached on the host with its output in
 `~/.cache/tail-mode/jobs/<id>-<start>/{pid,log,exit}`, so ssh drops, sleep or a dead local worker never
 stop it. Output resumes without gaps or repeats, the next `wait`/`read`/`jobs` reattaches a worker that
-died, `stop` kills it on the host, and exit codes work as usual. The dirs stay there after the job ends.
+died, `stop` kills it on the host, and exit codes work as usual. The dirs stay there after the job ends;
+`prune [--host H] [--older-than 7d] [--dry-run]` (`tail_prune`) cleans up durable folders.
 
 Watch an existing zmx session read-only (backlog = its last N screen rows, then live;
 stop only detaches, the session keeps running; the job ends `exited 0` with a note when the session ends):
