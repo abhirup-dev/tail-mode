@@ -53,6 +53,12 @@ thread, with the output so far. It works on any running job, at any time, local 
 the user may want to watch (installs, updates, builds, training) with `view: true`, so they keep their
 colours and progress bars. MCP only; the CLI has no equivalent.
 
+## Jobs outlive your turn
+
+A job keeps running when your turn ends, is stopped or restarted, or the thread is archived. Before starting
+a command again, look for it with `tail_jobs` (CLI: `jobs`) and carry on with that job. Stop it yourself
+when nobody needs it.
+
 ## Pitfalls
 
 - `command not found` (exit 127; nvm, pyenv, mise, ~/.local/bin …): with `--host` the job first takes
