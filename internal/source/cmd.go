@@ -88,9 +88,9 @@ func (c command) argv(remote, tty bool) []string {
 	}
 	argv := []string{sh, "-c", c.script(tty)}
 	if tty {
-		grace := 12 // of stream's drainAfter
+		grace := "1" // of stream's drainAfter
 		if c.Durable {
-			grace = 40 // of killScript's 5 s
+			grace = "4" // of killScript's 5 s
 		}
 		argv = inTerminal(argv, grace)
 	}

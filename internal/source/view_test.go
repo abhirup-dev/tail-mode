@@ -180,8 +180,18 @@ func TestDurableTerminalKill(t *testing.T) {
 
 // Stopping a viewed job also ends a command that ignores HUP, and leaves no pid file behind.
 func TestTerminalStop(t *testing.T) {
-	tmp := t.TempDir()
+	tmp, bin := t.TempDir(), t.TempDir()
 	t.Setenv("TMPDIR", tmp)
+	for _, name := range []string{"cat", "sleep"} { // a slow machine must not delay the KILL past the grace
+		real, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n/bin/sleep 0.15\nexec "+real+` "$@"`+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	pid := filepath.Join(t.TempDir(), "pid")
 	src, err := New(Spec{Kind: "cmd", Config: json.RawMessage(`{"cmd":"trap 'echo bye' TERM; trap '' HUP; echo $$ >` + pid + `; echo \"[$TM_TTY]\"; while :; do sleep 1; done"}`)})
 	if err != nil {
