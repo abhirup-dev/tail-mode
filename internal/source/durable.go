@@ -65,7 +65,7 @@ func (durable) Stream(context.Context, transport.Transport, bool, func([]string)
 // so a group kill still leaves an exit status. pid and exit are written to a temp file and renamed.
 const jobWrapper = `d=$1; shift; echo $$ >"$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"; trap '' HUP; trap : INT TERM; ` +
 	`b=; command -v stdbuf >/dev/null 2>&1 && b='stdbuf -oL -eL'; ` +
-	`TM_TTY="$d/tty" $b "$@" </dev/null >>"$d/log" 2>&1; echo $? >"$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"`
+	`$b "$@" </dev/null >>"$d/log" 2>&1; echo $? >"$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"`
 
 // followScript is Follow's remote side; its args are key, offset, launch (1/0), nonce, jobWrapper, then the
 // job's argv. Without launch, a missing dir prints the end marker "… gone". It launches the job if its dir
@@ -105,10 +105,9 @@ const killScript = `d="$HOME/.cache/tail-mode/jobs/$1"
 [ -d "$d" ] && [ ! -e "$d/exit" ] || exit 0
 p=$(cat "$d/pid" 2>/dev/null)
 if [ -n "$p" ]; then
-  t=$(cat "$d/tty" 2>/dev/null)
-  kill -TERM -"$p" ${t:+-"$t"} 2>/dev/null
-  i=0; while [ $i -lt 10 ] && { kill -0 -"$p" || { [ -n "$t" ] && kill -0 -"$t"; }; } 2>/dev/null; do sleep 0.5 2>/dev/null || sleep 1; i=$((i+1)); done
-  kill -KILL -"$p" ${t:+-"$t"} 2>/dev/null
+  kill -TERM -"$p" 2>/dev/null
+  i=0; while [ $i -lt 10 ] && kill -0 -"$p" 2>/dev/null; do sleep 0.5 2>/dev/null || sleep 1; i=$((i+1)); done
+  kill -KILL -"$p" 2>/dev/null
 fi
 [ -e "$d/exit" ] || { echo 137 >"$d/exit.tmp" && mv "$d/exit.tmp" "$d/exit"; }`
 
@@ -122,7 +121,7 @@ func (d durable) Follow(ctx context.Context, t transport.Transport, key string, 
 		l = "1"
 	}
 	argv := append([]string{"sh", "-c", followScript, "sh", key, strconv.FormatInt(offset, 10), l, nonce, jobWrapper},
-		d.argv(t.Target() != "", terminal(ctx))...)
+		d.argv(t.Target() != "", terminal(ctx) != nil)...)
 
 	inR, inW, err := os.Pipe()
 	if err != nil {
@@ -153,11 +152,11 @@ func (d durable) Follow(ctx context.Context, t transport.Transport, key string, 
 	lines := make(chan rawLine, batchLines)
 	var (
 		readErr error
-		screen  *redraws
+		screen  = terminal(ctx)
 		cleaner = clean
 	)
-	if terminal(ctx) { // the loop below cleans the lines
-		screen, cleaner = &redraws{}, uncleaned
+	if screen != nil { // the loop below cleans the lines
+		cleaner = uncleaned
 	}
 	go func() {
 		readErr = readRaw(recordLog(ctx, outR, offset, marker), []byte(marker), cleaner, lines)

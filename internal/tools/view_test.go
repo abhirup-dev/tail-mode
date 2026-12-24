@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/abhirup-dev/tail-mode/internal/source"
@@ -75,5 +76,80 @@ func TestViewWakesAtTheEnd(t *testing.T) {
 	call(t, client(t, testStore(t)), "tail_view", args)
 	if len(notes()) != 1 {
 		t.Errorf("notify_end=false: %+v", notes())
+	}
+}
+
+func pollAll(t *testing.T, h *handler, in PollIn) (data string, polls []PollOut) {
+	t.Helper()
+	for range 200 {
+		out, err := h.poll(context.Background(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, polls = data+string(out.Data), append(polls, out)
+		if out.Done {
+			return data, polls
+		}
+		in.Offset, in.Stored = out.Next, !out.Raw
+	}
+	t.Fatal("never done")
+	return
+}
+
+// The poll goes on over a chunk that was all trimmed, stays within its size, stops for a job that is not
+// there, and shows the stored lines when the recording misses output.
+func TestViewPollEdges(t *testing.T) {
+	s := testStore(t)
+	h := newHandler(s, MCP)
+	job := func(id string) *source.Recording {
+		if err := s.CreateJob(store.Job{ID: id, Kind: "cmd", Transport: "local", Spec: `{"kind":"cmd"}`, Status: "exited", StartedAt: 1, EndedAt: 2}); err != nil {
+			t.Fatal(err)
+		}
+		rec, err := source.NewRecording(s.RawPath(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { rec.Close() })
+		return rec
+	}
+
+	_, _ = job("j1").Write([]byte("x" + strings.Repeat(strings.Repeat("y", viewMax-1)+"\n", 9)))
+	if data, _ := pollAll(t, h, PollIn{Job: "j1"}); len(data) < 7*viewMax {
+		t.Errorf("got only %d bytes", len(data))
+	}
+
+	job("j2")
+	lines := make([]string, 1000)
+	for i := range lines {
+		lines[i] = strings.Repeat("z", 4000)
+	}
+	if err := s.Append("j2", lines, 1); err != nil {
+		t.Fatal(err)
+	}
+	data, polls := pollAll(t, h, PollIn{Job: "j2"})
+	if len(data) != 1000*4002 {
+		t.Errorf("stored lines: %d bytes", len(data))
+	}
+	for _, p := range polls {
+		if len(p.Data) > viewMax+5000 {
+			t.Fatalf("one poll returned %d bytes", len(p.Data))
+		}
+	}
+
+	rec := job("j3")
+	_, _ = rec.Write([]byte("A\n"))
+	first, err := h.poll(context.Background(), PollIn{Job: "j3"})
+	if err != nil || string(first.Data) != "A\n" {
+		t.Fatalf("%+v %v", first, err)
+	}
+	if err := s.AppendAt("j3", []string{"A", "B"}, 1, 4); err != nil { // B by a worker that did not record
+		t.Fatal(err)
+	}
+	if data, polls := pollAll(t, h, PollIn{Job: "j3", Offset: first.Next}); data != "A\r\nB\r\n" || !polls[0].Reset {
+		t.Errorf("incomplete recording: %q %+v", data, polls[0])
+	}
+
+	if out, err := h.poll(context.Background(), PollIn{Job: "jnone"}); err != nil || !out.Done {
+		t.Errorf("no such job: %+v %v", out, err)
 	}
 }

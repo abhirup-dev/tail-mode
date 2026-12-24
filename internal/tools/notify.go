@@ -112,6 +112,12 @@ func recipeLines(job string, n follow.Options) []string {
 	if n.Match != "" {
 		m = " --match " + shellescape.Quote(n.Match)
 	}
+	if n.FinalOnly {
+		return []string{
+			fmt.Sprintf("To get woken when it ends, run in background: tail-mode wait %s --done --timeout 115m", job),
+			fmt.Sprintf("or arm the Monitor tool with: tail-mode follow %s --final-only", job),
+		}
+	}
 	return []string{
 		fmt.Sprintf("Arm the Monitor tool with: tail-mode follow %s --every %s%s%s", job, n.Every, m, aft),
 		fmt.Sprintf("or run in background: tail-mode wait %s --until RE --timeout 30m%s (exits 0 on match)", job, aft),
@@ -142,7 +148,7 @@ func (h *handler) notify(ctx context.Context, id string, n follow.Options) error
 		result(ctx).Follow = &Follower{Job: id, Argv: n.FollowArgs(id)}
 		return nil
 	}
-	n.Deliver = "t3:" + h.thread
+	n.Deliver, n.Waiter = "t3:"+h.thread, h.claude
 	_, err := startNotifier(h.s, id, n)
 	return err
 }

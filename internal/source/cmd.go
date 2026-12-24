@@ -76,7 +76,7 @@ func (c CmdConfig) validate() error {
 type command struct{ CmdConfig }
 
 func (c command) Stream(ctx context.Context, t transport.Transport, _ bool, emit func([]string)) error {
-	return stream(ctx, t, c.argv(t.Target() != "", terminal(ctx)), emit)
+	return stream(ctx, t, c.argv(t.Target() != "", terminal(ctx) != nil), emit)
 }
 
 // argv is [shell, "-c", script]: one script so that it behaves the same over every transport. With the
@@ -88,7 +88,11 @@ func (c command) argv(remote, tty bool) []string {
 	}
 	argv := []string{sh, "-c", c.script(tty)}
 	if tty {
-		argv = inTerminal(argv)
+		grace := 15 // of stream's drainAfter
+		if c.Durable {
+			grace = 40 // of killScript's 5 s
+		}
+		argv = inTerminal(argv, grace)
 	}
 	if c.profile(remote) {
 		argv = append([]string{"sh", "-c", c.profileStep(), "sh"}, argv...)

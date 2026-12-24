@@ -47,6 +47,7 @@ func TestRedraws(t *testing.T) {
 		{"a changed row every redrawEvery", frames.String(), 100 * ms, []string{"a 0", "fixed", "a 50", "a 99"}},
 		{"a line printed above moves the display", above.String(), ms, []string{"a 0", "fixed", "log", "a 99"}},
 		{"docker style: up, one row, down", "x: 0\r\ny: 0\r\n\x1b[2A\x1b[2K\rx: 5\r\x1b[2B\x1b[1A\x1b[2K\ry: 9\r\x1b[1Bend\r\n", ms, []string{"x: 0", "y: 0", "x: 5", "y: 9", "end"}},
+		{"a colour-only line still moves the cursor", "start\r\n\x1b[AERROR\r\n\x1b[2K\r\n\x1b[Adone\r\n", ms, []string{"start", "ERROR", "done"}},
 		{"up past the first known row", "\x1b[9Aa\r\n\x1b[1Ab\r\n", ms, []string{"b"}},
 	} {
 		got := play(c.in, c.step)
@@ -80,5 +81,22 @@ func TestRedrawsSettle(t *testing.T) {
 	}
 	if len(s.rows) > 2*redrawRows {
 		t.Fatalf("%d rows kept", len(s.rows))
+	}
+}
+
+// Drawing one long row over and over must stay linear, and a screen that goes on over a link drop does
+// not store unchanged rows again.
+func TestRedrawsLongRow(t *testing.T) {
+	var s redraws
+	t0 := time.Unix(0, 0)
+	s.line([]byte("a"), t0)
+	line := []byte("\x1b[A" + strings.Repeat("x", 512<<10))
+	if n := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			s.line(line, t0)
+		}
+	}).AllocedBytesPerOp(); n > 16<<20 {
+		t.Errorf("%d MB allocated for a 512 KB row", n>>20)
 	}
 }

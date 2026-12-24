@@ -29,22 +29,27 @@ type redraws struct {
 	active   bool
 	last     time.Time // last move up
 	returned time.Time // last time held rows were returned
+	parser   *ansi.Parser
 }
 
-type row struct{ text, sent string }
+type row struct {
+	text []byte
+	sent string
+}
 
 func (s *redraws) line(raw []byte, now time.Time) []string {
 	if s.cur == len(s.rows) && !moves.Match(raw) {
 		l, ok := clean(raw)
-		if !ok {
-			return nil
-		}
 		s.cur++
+		if !ok { // nothing to store, but the cursor moved
+			s.rows = append(s.rows, row{})
+			return s.trim(s.tick(now), now)
+		}
 		if s.active {
-			s.rows = append(s.rows, row{text: l})
+			s.rows = append(s.rows, row{text: []byte(l)})
 			return s.trim(s.due(now), now)
 		}
-		s.rows = append(s.rows, row{text: l, sent: l})
+		s.rows = append(s.rows, row{text: []byte(l), sent: l})
 		return s.trim([]string{l}, now)
 	}
 	s.draw(raw, now)
@@ -53,7 +58,10 @@ func (s *redraws) line(raw []byte, now time.Time) []string {
 
 // draw applies raw and the newline after it to the rows.
 func (s *redraws) draw(raw []byte, now time.Time) {
-	p := ansi.NewParser()
+	if s.parser == nil {
+		s.parser = ansi.NewParser()
+	}
+	p := s.parser
 	fresh := true // the next text replaces the row
 	for state := byte(0); len(raw) > 0; {
 		seq, _, n, next := ansi.DecodeSequence(raw, state, p)
@@ -68,10 +76,10 @@ func (s *redraws) draw(raw []byte, now time.Time) {
 		case c == '\t' || c >= 0x20 && c != 0x7f && (c < 0x80 || c > 0x9f):
 			r := s.at(s.cur)
 			if fresh {
-				r.text, fresh = "", false
+				r.text, fresh = r.text[:0], false
 			}
 			if len(r.text) < maxLine {
-				r.text += string(seq)
+				r.text = append(r.text, seq...)
 			}
 		case len(seq) == 2 && seq[1] == 'M':
 			s.up(1, now)
@@ -115,7 +123,7 @@ func (s *redraws) at(i int) *row {
 
 func (s *redraws) erase(from, to int) {
 	for i := from; i < min(to, len(s.rows)); i++ {
-		s.rows[i].text = ""
+		s.rows[i].text = s.rows[i].text[:0]
 	}
 }
 
@@ -150,21 +158,22 @@ func (s *redraws) end(now time.Time) (out []string) {
 	s.returned = now
 	gone := map[string]int{}
 	for _, r := range s.rows {
-		if r.sent != "" && r.sent != r.text {
+		if r.sent != "" && r.sent != string(r.text) {
 			gone[r.sent]++
 		}
 	}
 	for i := range s.rows {
 		r := &s.rows[i]
-		if r.text == r.sent || r.text == "" { // an erased row may be about to be drawn again: keep sent
+		text := string(r.text)
+		if text == r.sent || text == "" { // an erased row may be about to be drawn again: keep sent
 			continue
 		}
-		if gone[r.text] > 0 {
-			gone[r.text]--
+		if gone[text] > 0 {
+			gone[text]--
 		} else {
-			out = append(out, r.text)
+			out = append(out, text)
 		}
-		r.sent = r.text
+		r.sent = text
 	}
 	return out
 }
@@ -187,7 +196,7 @@ func (s *redraws) held() bool {
 		return false
 	}
 	for _, r := range s.rows {
-		if r.text != r.sent && r.text != "" {
+		if len(r.text) > 0 && string(r.text) != r.sent {
 			return true
 		}
 	}

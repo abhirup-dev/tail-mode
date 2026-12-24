@@ -366,6 +366,7 @@ type followCmd struct {
 	After    int64         `default:"-1" help:"Start cursor (-1 = the job's current end)." placeholder:"ID"`
 	Deliver  string        `default:"stdout" help:"Sink: stdout | jsonl | t3:THREAD."`
 	Notifier bool          `hidden:"" help:"Internal: register as the one notifier for this job and --deliver (set by tail_notify)."`
+	Waiter   bool          `hidden:"" help:"Internal: the agent was asked to run wait --done; give it time to report the end."`
 	ownerOpt `embed:""`
 }
 
@@ -392,7 +393,7 @@ func (c *followCmd) Run() error {
 	}
 	ctx, stop := signalCtx()
 	defer stop()
-	err = follow.Follow(ctx, s, j, follow.Options{Every: c.Every, Match: c.Match, MaxLines: c.MaxLines, After: c.After, FinalOnly: c.Final, Deliver: c.Deliver}, sink)
+	err = follow.Follow(ctx, s, j, follow.Options{Every: c.Every, Match: c.Match, MaxLines: c.MaxLines, After: c.After, FinalOnly: c.Final, Waiter: c.Waiter, Deliver: c.Deliver}, sink)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

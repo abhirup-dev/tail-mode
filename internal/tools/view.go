@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
 	"strings"
 	"time"
 
@@ -48,7 +49,8 @@ type PollIn struct {
 type PollOut struct {
 	Data   []byte `json:"data"` // base64 in JSON
 	Next   int64  `json:"next"`
-	Done   bool   `json:"done"` // ended, and everything was sent
+	Reset  bool   `json:"reset,omitempty"` // clear the screen first: the recording broke off, Data is stored lines
+	Done   bool   `json:"done"`            // ended, and everything was sent
 	Live   bool   `json:"live"`
 	Status string `json:"status"`
 	Cmd    string `json:"cmd"`
@@ -135,6 +137,10 @@ func (h *handler) addView(srv *mcp.Server) {
 func (h *handler) poll(ctx context.Context, in PollIn) (PollOut, error) {
 	for deadline := time.Now().Add(viewPoll); ; {
 		j, err := h.s.GetJob(in.Job, "")
+		if errors.Is(err, store.ErrNotFound) { // for good: the page must stop asking
+			now := store.NowMS()
+			return PollOut{Done: true, Status: "job not found", Start: now, End: now, Cols: source.ViewCols, Rows: source.ViewRows}, nil
+		}
 		if err != nil {
 			return PollOut{}, err
 		}
@@ -147,10 +153,16 @@ func (h *handler) poll(ctx context.Context, in PollIn) (PollOut, error) {
 			out.On = j.Target
 		}
 		if out.Raw = !in.Stored; out.Raw {
-			out.Data, out.Next, err = source.ReadRecording(h.s.RawPath(j.ID), in.Offset, viewMax)
-			if errors.Is(err, fs.ErrNotExist) {
-				// Its worker has not started yet, or it has no recording (an old job).
-				err, out.Raw = nil, out.Live && time.Since(time.UnixMilli(j.StartedAt)) < viewStart
+			if out.Raw, err = h.recorded(j, out.Live); err != nil {
+				return PollOut{}, err
+			}
+			if out.Raw {
+				out.Data, out.Next, err = source.ReadRecording(h.s.RawPath(j.ID), in.Offset, viewMax)
+				if errors.Is(err, fs.ErrNotExist) { // its worker has not started yet
+					err = nil
+				}
+			} else { // offsets were bytes and are line ids from here on: start over
+				out.Next, out.Reset = 0, in.Offset > 0
 			}
 		}
 		if !out.Raw {
@@ -159,8 +171,9 @@ func (h *handler) poll(ctx context.Context, in PollIn) (PollOut, error) {
 		if err != nil {
 			return PollOut{}, err
 		}
-		out.Done = !out.Live && len(out.Data) == 0
-		if len(out.Data) > 0 || out.Done || time.Now().After(deadline) {
+		moved := out.Reset || out.Next != in.Offset // maybe without data: it was all trimmed
+		out.Done = !out.Live && !moved
+		if moved || out.Done || time.Now().After(deadline) {
 			return out, nil
 		}
 		select {
@@ -169,6 +182,21 @@ func (h *handler) poll(ctx context.Context, in PollIn) (PollOut, error) {
 		case <-time.After(80 * time.Millisecond):
 		}
 	}
+}
+
+// recorded reports whether j's recording has all its output; if not (an old job, a full disk, a worker of
+// an older version in between), a view shows the stored lines.
+func (h *handler) recorded(j store.Job, live bool) (bool, error) {
+	dir := h.s.RawPath(j.ID)
+	off, err := h.s.Offset(j.ID)
+	if err != nil || !source.Complete(dir, off) {
+		return false, err
+	}
+	if source.Recorded(dir) > 0 {
+		return true, nil
+	}
+	_, err = os.Stat(dir)
+	return live && (err == nil || time.Since(time.UnixMilli(j.StartedAt)) < viewStart), nil
 }
 
 // readStored is the fallback for a job without a recording: its stored lines, as plain text.
@@ -183,8 +211,12 @@ func readStored(s *store.Store, id string, out *PollOut) error {
 	}
 	var b strings.Builder
 	for _, l := range lines {
-		b.WriteString(l.Text + "\r\n")
+		if b.WriteString(l.Text + "\r\n"); b.Len() >= viewMax {
+			out.Next = l.ID
+			break
+		}
+		out.Next = l.ID
 	}
-	out.Data, out.Next = []byte(b.String()), lines[len(lines)-1].ID
+	out.Data = []byte(b.String())
 	return nil
 }

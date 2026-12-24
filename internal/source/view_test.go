@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,10 +92,22 @@ func TestRecordingKeepsLatest(t *testing.T) {
 	if b, next, err := ReadRecording(dir, 25, 100); string(b) != "ccccc" || next != 30 || err != nil {
 		t.Errorf("from 25: %q %d %v", b, next, err)
 	}
-	r.skipTo(50)
-	_, _ = r.Write([]byte("e"))
-	if b, next, err := ReadRecording(dir, 32, 100); string(b) != "e" || next != 51 || err != nil {
-		t.Errorf("over a gap: %q %d %v", b, next, err)
+	if !Complete(dir, 32) || Complete(dir, 33) {
+		t.Error("the recording ends at 32")
+	}
+}
+
+// A worker that did not record (an older version, a full disk) leaves a gap: the job goes on, and the
+// recording says it is incomplete, also to the next worker.
+func TestRecordingGap(t *testing.T) {
+	dir := t.TempDir()
+	for _, r := range []*Recording{newRecording(t, dir), newRecording(t, dir)} {
+		if b, err := io.ReadAll(recordLog(WithRecorder(context.Background(), r), strings.NewReader("x\n"), 42, "__TM")); string(b) != "x\n" || err != nil {
+			t.Errorf("%q %v", b, err)
+		}
+	}
+	if Complete(dir, 0) {
+		t.Error("not marked incomplete")
 	}
 }
 
@@ -161,5 +174,80 @@ func TestDurableTerminalKill(t *testing.T) {
 	}
 	if raw := readAll(t, dir); !strings.HasPrefix(raw, "tty\r\n") {
 		t.Errorf("raw %q", raw)
+	}
+}
+
+// Stopping a viewed job also ends a command that ignores HUP, and leaves no pid file behind.
+func TestTerminalStop(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	pid := filepath.Join(t.TempDir(), "pid")
+	src, err := New(Spec{Kind: "cmd", Config: json.RawMessage(`{"cmd":"trap '' HUP TERM; echo $$ >` + pid + `; echo \"[$TM_TTY]\"; while :; do sleep 1; done"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(WithTerminal(context.Background()))
+	var lines []string
+	ended := make(chan error, 1)
+	go func() {
+		ended <- src.Stream(ctx, local(t), false, func(l []string) { lines = append(lines, l...) })
+	}()
+	var child int
+	testutil.WaitFor(t, 10*time.Second, func() bool {
+		b, _ := os.ReadFile(pid)
+		child, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		return child > 0
+	})
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	<-ended
+	testutil.WaitFor(t, 3*time.Second, func() bool { return syscall.Kill(child, 0) != nil })
+	if left, _ := os.ReadDir(tmp); len(left) != 0 || len(lines) != 1 || lines[0] != "[]" {
+		t.Errorf("left %v, lines %q", left, lines)
+	}
+}
+
+// The pid file is the terminal's own: one named by an outer job's environment is not touched.
+func TestTerminalIgnoresInheritedFile(t *testing.T) {
+	outer := filepath.Join(t.TempDir(), "outer")
+	if err := os.WriteFile(outer, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TM_TTY", outer)
+	src, err := New(Spec{Kind: "cmd", Config: json.RawMessage(`{"cmd":"true"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Stream(WithTerminal(context.Background()), local(t), false, func([]string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(outer); string(b) != "1" {
+		t.Errorf("overwritten: %q", b)
+	}
+}
+
+// A viewed durable job followed again after a link drop goes on with the same screen: a row that is only
+// drawn again is not stored twice.
+func TestDurableScreenOutlivesLink(t *testing.T) {
+	d, home := durableSource(t, `echo fixed; while [ ! -e "$HOME/go" ]; do sleep 0.1; done; printf '\033[Afixed\nend\n'`)
+	ctx := WithTerminal(context.Background())
+	var c offsetCollector
+	link, drop := context.WithCancel(ctx)
+	ended := make(chan *End, 1)
+	go func() { e, _ := d.Follow(link, local(t), "k", 0, true, c.emit); ended <- e }()
+	testutil.WaitFor(t, 10*time.Second, func() bool { l, _ := c.get(); return len(l) > 0 })
+	drop()
+	if e := <-ended; e != nil {
+		t.Fatalf("ended: %+v", e)
+	}
+	if err := os.WriteFile(filepath.Join(home, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, off := c.get()
+	if e, err := d.Follow(ctx, local(t), "k", off, false, c.emit); e == nil || err != nil {
+		t.Fatal(e, err)
+	}
+	if l, _ := c.get(); strings.Join(l, "|") != "fixed|end" {
+		t.Errorf("lines %q", l)
 	}
 }

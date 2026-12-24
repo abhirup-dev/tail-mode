@@ -137,7 +137,7 @@ func Follow(ctx context.Context, s *store.Store, job store.Job, o Options, sink 
 				d.ExitCode = &code
 			}
 			d.Error = job.Error
-			if thread, ok := strings.CutPrefix(o.Deliver, "t3:"); ok && waiterReports(s, job.ID, thread) {
+			if thread, ok := strings.CutPrefix(o.Deliver, "t3:"); ok && waiterReports(s, job.ID, thread, o.Waiter) {
 				return nil
 			}
 			finalSummary(s, job, match, &d)
@@ -248,6 +248,7 @@ func WaitCursor(ctx context.Context, s *store.Store, job store.Job, until *regex
 type Options struct {
 	Every     time.Duration
 	FinalOnly bool // only the final digest, when the job ends
+	Waiter    bool // the agent was asked to run WaitDone, which may start after the job ended
 	Match     string
 	MaxLines  int
 	After     int64
@@ -362,6 +363,9 @@ func (o Options) FollowArgs(job string) []string {
 	}
 	if o.FinalOnly {
 		args = append(args, "--final-only")
+	}
+	if o.Waiter {
+		args = append(args, "--waiter")
 	}
 	return append(args, "--", job)
 }

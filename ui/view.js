@@ -77,7 +77,7 @@ function paint() {
   const ok = last.status.startsWith("exited 0");
   $("on").textContent = last.on === "local" ? "This machine" : last.on.replace(/^.*@/, "");
   $("on").title = last.cmd;
-  $("time").textContent = last.live ? took : ok ? `finished in ${took}` : `${last.status} after ${took}`;
+  $("time").textContent = last.live ? took : ok ? `finished in ${took}` : last.status === "job not found" ? last.status : `${last.status} after ${took}`;
   $("dot").className = last.live ? "live" : ok ? "" : "bad";
 }
 
@@ -95,6 +95,7 @@ async function follow(app, job) {
         term.resize(last.cols, last.rows);
         fit();
       }
+      if (last.reset) term.reset();
       if (last.data) term.write(Uint8Array.from(atob(last.data), (c) => c.charCodeAt(0)));
       offset = last.next;
       paint();
@@ -120,7 +121,9 @@ const app = new App({ name: "tail-view", version: "0.1.0" }, { availableDisplayM
 let started = false;
 app.ontoolresult = (r) => {
   if (started) return;
-  const job = r._meta?.job || /view of job (\S+)/.exec(text(r))?.[1];
+  // Without _meta: the last text item is ours alone, the ones before it quote the command.
+  const said = (r.content ?? []).filter((c) => c.type === "text").at(-1)?.text ?? "";
+  const job = r._meta?.job || /^view of job (j[0-9a-f]+)$/.exec(said)?.[1];
   if (!job) {
     $("time").textContent = "not started";
     $("dot").className = "bad";

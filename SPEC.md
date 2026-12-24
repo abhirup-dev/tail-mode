@@ -179,16 +179,21 @@ which is `readOnlyHint` because T3 otherwise asks for permission on every call.
 - **Recording**: a job's raw bytes go to `raw/<job>/`, in 16 MiB segments named by their first offset; the
   last two are kept. So a view can attach at any time: it gets the output so far (the last 1 MiB of a long
   one), then follows. For a durable job, recording offsets are its log's offsets, so a reattach repeats
-  nothing. A job that cannot be recorded still runs; without a recording the page shows the stored lines.
+  nothing. A job that cannot be recorded still runs; without a recording the page shows the stored lines. So
+  it does when output is missing from the recording: a failed write, or a durable job that a worker without
+  recordings (≤ 0.1.4) followed for a while. The dir then has a file `incomplete`, or ends before the resume offset.
   Recordings of jobs that ended over 7 days ago are deleted when another job runs.
 - **`view: true`** runs the command in a terminal made by the target's own `script(1)` (nothing is copied
   there), so tools print colours and progress bars. Without it the view shows plain output. Works with
-  `durable`; stop also kills the terminal's session.
+  `durable`. The terminal is its own session, so a small wrapper stays in the job's process group and passes a
+  stop on to it (TERM, then KILL). Without a util-linux or BSD `script` (e.g. BusyBox) the command runs
+  without a terminal.
 - **Redraws** (`internal/source/redraw.go`, `view` jobs only): a multi-line progress display moves the cursor
   up and prints its rows again. Those rows are held, and only changed ones are stored: every 10 s, once 2 s
   pass without a redraw, and at the end. So `tail_read`, `until` and `match` can lag by up to 10 s while a
   display redraws. Rows are tracked, not columns. A durable job's resume offset does not pass held rows. The
-  recording keeps everything.
+  screen survives a reconnect but not a new worker, which may store unchanged rows once more. The recording
+  keeps everything.
 
 ## Waking a Claude Code agent at the end
 
@@ -196,7 +201,8 @@ In T3 a digest sent with `t3 thread send` shows as a message. For the end of a j
 Claude agent (`CLAUDE_CODE_ENTRYPOINT=t3-code`) to run `tail-mode wait JOB --done` as a background command: T3
 shows a small `Command "<name> on <host>" finished` row and the agent goes on. The `t3:` notifier still runs
 (`follow --final-only` with `notify_end`) but yields to the waiter: it sends its message only if the waiter was
-killed, lost its agent, or has not reported within 15 s (`internal/follow/done.go`). Digests during the job,
+killed, lost its agent, or has not started and reported within 15 s of the end (`internal/follow/done.go`). A
+waiter always prints how the job ended, so one started later than that repeats it. Digests during the job,
 and other agents, still use messages.
 
 ## Safety

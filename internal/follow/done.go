@@ -23,7 +23,7 @@ const reported = 0
 func claimName(thread string) string { return "wait:" + thread }
 
 // yieldWait is how long a notifier waits for a live waiter to report the end.
-const yieldWait = 15 * time.Second
+var yieldWait = 15 * time.Second
 
 // WaitDone waits for job to end and delivers its final digest to sink. ended is false if timeout passed
 // first. With a thread it holds the claim, and makes sure a notifier is there for when this process does
@@ -69,12 +69,22 @@ type sinkFunc func(context.Context, deliver.Digest) error
 
 func (f sinkFunc) Deliver(ctx context.Context, d deliver.Digest) error { return f(ctx, d) }
 
-// waiterReports reports whether a waiter in thread has told or will tell its agent that job ended.
-func waiterReports(s *store.Store, job, thread string) bool {
+// waiterReports reports whether a waiter in thread has told or will tell its agent that job ended. With
+// expected, the agent was asked to start one and may not have yet (a job can be faster than its agent).
+func waiterReports(s *store.Store, job, thread string, expected bool) bool {
 	claim := claimName(thread)
-	proc.WaitUnlocked(NotifierLock(s, job, claim), yieldWait)
-	n, ok, err := s.GetNotifier(job, claim)
-	return err == nil && ok && n.PID == reported
+	end := time.Now().Add(yieldWait)
+	for {
+		proc.WaitUnlocked(NotifierLock(s, job, claim), time.Until(end))
+		n, ok, err := s.GetNotifier(job, claim)
+		if err == nil && ok {
+			return n.PID == reported
+		}
+		if !expected || time.Now().After(end) {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // ancestors is this process's parent and grandparent: the shell an agent runs commands in, and the agent.

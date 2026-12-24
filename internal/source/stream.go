@@ -67,11 +67,11 @@ func stream(ctx context.Context, t transport.Transport, argv []string, emit func
 	lines := make(chan string, batchLines)
 	var (
 		readErr error
-		screen  *redraws
+		screen  = terminal(ctx)
 		cleaner = clean
 	)
-	if terminal(ctx) { // the loop below cleans the lines
-		screen, cleaner = &redraws{}, uncleaned
+	if screen != nil { // the loop below cleans the lines
+		*screen, cleaner = redraws{}, uncleaned // a new terminal
 	}
 	go func() { readErr = readLines(record(ctx, outR), cleaner, lines); close(lines) }()
 

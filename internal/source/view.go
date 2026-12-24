@@ -28,18 +28,35 @@ var terminalEnv = map[string]string{"PYTHONUNBUFFERED": "1", "PAGER": "cat", "GI
 
 // inTerminal runs argv in a pseudo-terminal made by the target's own script(1), so nothing needs
 // installing there. util-linux and BSD/macOS script take different arguments; both return the command's
-// status. Without script, argv runs without a terminal. The terminal is its own session, out of reach of a
-// kill of the caller's group, so a durable job (which sets TM_TTY) gets its pid in that file.
-func inTerminal(argv []string) []string {
+// status. With neither (BusyBox has another one), argv runs without a terminal.
+//
+// The terminal is its own session, out of reach of a kill of the caller's group, so terminalWrapper stays
+// in that group and passes the kill on. Its $1 is the script for the terminal, $2 how many tenths of a
+// second the command gets between TERM and KILL: less than the caller's own grace.
+func inTerminal(argv []string, grace int) []string {
 	words := make([]string, len(argv))
 	for i, a := range argv {
 		words[i] = transport.Quote(a)
 	}
-	inner := fmt.Sprintf(`stty cols %d rows %d 2>/dev/null; [ -z "$TM_TTY" ] || echo $$ >"$TM_TTY"; unset TM_TTY; exec %s`, ViewCols, ViewRows, strings.Join(words, " "))
-	return []string{"sh", "-c", `if script --version >/dev/null 2>&1; then exec script -qefc "$1" /dev/null
-elif command -v script >/dev/null 2>&1; then exec script -q /dev/null sh -c "$1"
-else exec sh -c "$1"; fi`, "sh", inner}
+	inner := fmt.Sprintf(`stty cols %d rows %d 2>/dev/null; echo $$ >"$TM_TTY"; unset TM_TTY; exec %s`, ViewCols, ViewRows, strings.Join(words, " "))
+	return []string{"sh", "-c", terminalWrapper, "sh", inner, strconv.Itoa(grace)}
 }
+
+// terminalWrapper always sets TM_TTY itself and the terminal unsets it before the command starts, so a
+// job started from inside a job never sees the outer one's.
+const terminalWrapper = `case "$(script --version 2>/dev/null </dev/null)" in *util-linux*) k=linux;; *)
+  case "$(uname -s)" in Darwin|*BSD|DragonFly) command -v script >/dev/null 2>&1 && k=bsd || k=;; *) k=;; esac;; esac
+[ -n "$k" ] && TM_TTY=$(mktemp "${TMPDIR:-/tmp}/tail-mode.XXXXXX" 2>/dev/null) || { unset TM_TTY; exec sh -c "$1"; }
+export TM_TTY
+send() { t=$(cat "$TM_TTY" 2>/dev/null); [ -n "$t" ] && kill "-$1" "-$t" 2>/dev/null; }
+end() { trap '' TERM INT HUP; send TERM; i=0
+  while [ $i -lt "$g" ] && send 0; do sleep 0.1 2>/dev/null || { sleep 1; i=$((i+9)); }; i=$((i+1)); done
+  send KILL; rm -f "$TM_TTY"; exit 143; }
+g=$2; trap end TERM INT HUP
+if [ $k = linux ]; then script -qefc "$1" /dev/null </dev/null &
+else script -q /dev/null sh -c "$1" </dev/null & fi
+wait $!; rc=$?
+send KILL; rm -f "$TM_TTY"; exit $rc`
 
 type (
 	recorderKey struct{}
@@ -51,12 +68,17 @@ func WithRecorder(ctx context.Context, r *Recording) context.Context {
 	return context.WithValue(ctx, recorderKey{}, r)
 }
 
-// WithTerminal makes a cmd run in a terminal.
+// WithTerminal makes a cmd run in a terminal. ctx keeps what is on its screen, so that a durable job
+// followed again after a link drop goes on where it was.
 func WithTerminal(ctx context.Context) context.Context {
-	return context.WithValue(ctx, terminalKey{}, true)
+	return context.WithValue(ctx, terminalKey{}, &redraws{})
 }
 
-func terminal(ctx context.Context) bool { return ctx.Value(terminalKey{}) != nil }
+// terminal is ctx's screen, nil without one.
+func terminal(ctx context.Context) *redraws {
+	s, _ := ctx.Value(terminalKey{}).(*redraws)
+	return s
+}
 
 func recorder(ctx context.Context) *Recording {
 	r, _ := ctx.Value(recorderKey{}).(*Recording)
@@ -72,14 +94,19 @@ func record(ctx context.Context, r io.Reader) io.Reader {
 }
 
 // recordLog is record for a durable job, whose output comes from byte offset of its log and ends with a
-// line starting with marker. Recording offsets are log offsets, so a resume records nothing twice.
+// line starting with marker. Recording offsets are log offsets, so a resume records nothing twice. If the
+// recording ends before offset (a worker that did not record was here), it is marked incomplete.
 func recordLog(ctx context.Context, r io.Reader, offset int64, marker string) io.Reader {
 	w := recorder(ctx)
 	if w == nil {
 		return r
 	}
-	w.skipTo(offset)
-	return io.TeeReader(r, &logTee{w: w, marker: marker, skip: w.end() - offset, bol: true})
+	skip := w.end() - offset
+	if skip < 0 {
+		w.fail()
+		return r
+	}
+	return io.TeeReader(r, &logTee{w: w, marker: marker, skip: skip, bol: true})
 }
 
 type logTee struct {
@@ -132,10 +159,14 @@ var segmentSize int64 = 16 << 20
 // lateTail is how far back a view that opens late starts.
 const lateTail = 1 << 20
 
+// incomplete is a file in a recording's dir that says output is missing: a view shows the stored lines.
+const incomplete = "incomplete"
+
 // Recording is a job's raw output on disk. Writes never fail: a full disk must not end the job.
 type Recording struct {
 	mu      sync.Mutex
 	dir     string
+	failed  bool
 	f       *os.File
 	base, n int64 // the open segment's first offset and size
 }
@@ -150,6 +181,9 @@ func NewRecording(dir string) (*Recording, error) {
 		return nil, err
 	}
 	r := &Recording{dir: dir}
+	if _, err := os.Stat(filepath.Join(dir, incomplete)); err == nil {
+		r.failed = true
+	}
 	if len(segs) > 0 {
 		r.base = segs[len(segs)-1]
 	}
@@ -191,12 +225,55 @@ func segments(dir string) ([]int64, error) {
 func (r *Recording) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.failed {
+		return len(p), nil
+	}
 	if r.n >= segmentSize {
 		r.next(r.base + r.n)
 	}
-	n, _ := r.f.Write(p)
+	n, err := r.f.Write(p)
 	r.n += int64(n)
+	if err != nil {
+		r.markFailed()
+	}
 	return len(p), nil
+}
+
+// fail ends the recording: output is missing from it.
+func (r *Recording) fail() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.markFailed()
+}
+
+func (r *Recording) markFailed() {
+	r.failed = true
+	if err := os.WriteFile(filepath.Join(r.dir, incomplete), nil, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "tail-mode: recording:", err)
+	}
+}
+
+// Complete reports whether the recording in dir has everything up to stored, the offset up to which a
+// durable job's output is in the store (0: not known). The recording is written before the store.
+func Complete(dir string, stored int64) bool {
+	if _, err := os.Stat(filepath.Join(dir, incomplete)); err == nil {
+		return false
+	}
+	return stored == 0 || Recorded(dir) >= stored
+}
+
+// Recorded is the offset after the last byte of the recording in dir, 0 without one.
+func Recorded(dir string) int64 {
+	segs, err := segments(dir)
+	if err != nil || len(segs) == 0 {
+		return 0
+	}
+	last := segs[len(segs)-1]
+	st, err := os.Stat(segmentPath(dir, last))
+	if err != nil {
+		return last
+	}
+	return last + st.Size()
 }
 
 // next starts a segment at base and drops all but the one before it. On error the open one goes on.
@@ -220,15 +297,6 @@ func (r *Recording) end() int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.base + r.n
-}
-
-// skipTo leaves a gap up to offset if the recording ends before it.
-func (r *Recording) skipTo(offset int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.base+r.n < offset {
-		r.next(offset)
-	}
 }
 
 func (r *Recording) Close() error { return r.f.Close() }
