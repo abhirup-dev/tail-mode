@@ -120,7 +120,7 @@ func TestDurableCleansLinesAndEndsLastLine(t *testing.T) {
 func TestReadRawHoldsBackPartialLine(t *testing.T) {
 	out := make(chan rawLine, 10)
 	in := "a\r\n\x1b[0m\n" + strings.Repeat("x", maxLine+5) + "\n__TM_n exit 4\nb"
-	if err := readRaw(strings.NewReader(in), []byte("__TM_n "), out); err != nil {
+	if err := readRaw(strings.NewReader(in), []byte("__TM_n "), clean, out); err != nil {
 		t.Fatal(err)
 	}
 	close(out)

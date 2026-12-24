@@ -166,6 +166,9 @@ func (s *Store) Path() string { return filepath.Join(s.Dir, DBFile) }
 // JobLock is a job worker's liveness lock: <dir>/run/<id>.lock.
 func (s *Store) JobLock(id string) string { return filepath.Join(s.Dir, "run", id+".lock") }
 
+// RawPath is the dir with a job's raw output (escape sequences and all).
+func (s *Store) RawPath(id string) string { return filepath.Join(s.Dir, "raw", id) }
+
 func NowMS() int64 { return time.Now().UnixMilli() }
 
 // NewJobID returns "j" + 6 hex chars.

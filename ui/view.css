@@ -1,0 +1,21 @@
+@import "@xterm/xterm/css/xterm.css";
+/* No surface of its own: terminal text sits directly on the thread, in the host's colours and fonts. */
+html, body { margin: 0; background: transparent; }
+#cap { display: flex; align-items: center; gap: 7px; height: 20px; margin-bottom: 4px;
+  font: 12px/20px var(--font-sans, system-ui, sans-serif); color: var(--color-text-secondary, #888); }
+#dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .5; }
+#dot.live { background: #3fa45b; opacity: 1; animation: pulse 2s ease-in-out infinite; }
+#dot.bad { background: #d3543f; opacity: 1; }
+#time { font-variant-numeric: tabular-nums; }
+@keyframes pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { #dot.live { animation: none; } }
+#full { margin-left: auto; padding: 0 2px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; opacity: 0; }
+body:hover #full, #full:focus-visible { opacity: 1; }
+@media (hover: none) { #full { opacity: 1; } }
+/* Shows only the rows used so far, so a short job stays short. */
+#term { overflow: hidden; height: 0; }
+.xterm .xterm-viewport, .xterm .xterm-scrollable-element { background-color: transparent !important; }
+/* xterm draws its own thin scrollbar; hide the native gutters. The page itself is as tall as its content. */
+html { overflow: hidden; }
+.xterm .xterm-viewport { overflow: hidden !important; scrollbar-width: none; }
+.xterm .scrollbar.vertical .slider { width: 4px !important; left: auto !important; right: 0; border-radius: 2px; }

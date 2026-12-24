@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/abhirup-dev/tail-mode/internal/deliver"
 	"github.com/abhirup-dev/tail-mode/internal/follow"
 	"github.com/abhirup-dev/tail-mode/internal/source"
@@ -120,6 +122,9 @@ func TestSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// MCP only (view.go): not in List, and tail_view_poll is not for the model.
+	isView := func(t *mcp.Tool) bool { return strings.HasPrefix(t.Name, "tail_view") }
+	res.Tools = slices.DeleteFunc(res.Tools, isView)
 	var names []string
 	for _, tool := range res.Tools {
 		names = append(names, tool.Name)
@@ -155,6 +160,7 @@ func TestSchemas(t *testing.T) {
 	if res, err = client(t, testStore(t)).ListTools(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
+	res.Tools = slices.DeleteFunc(res.Tools, isView)
 	if got, want := canon(List()), canon(res.Tools); got != want {
 		t.Errorf("List:\n%s\nMCP:\n%s", got, want)
 	}

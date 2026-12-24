@@ -340,6 +340,16 @@ func runJob(ctx context.Context, s *store.Store, id string, reattach bool) error
 	if err != nil {
 		return fail(err)
 	}
+	if rec, err := source.NewRecording(s.RawPath(j.ID)); err != nil {
+		fmt.Fprintln(os.Stderr, "tail-mode: no recording:", err) // a view then shows the stored lines
+	} else {
+		defer rec.Close()
+		ctx = source.WithRecorder(ctx, rec)
+	}
+	sweepRecordings(s)
+	if spec.View {
+		ctx = source.WithTerminal(ctx)
+	}
 	if d, ok := src.(source.Durable); ok {
 		return runDurable(ctx, s, j, spec, d, t, reattach, finish, fail)
 	}

@@ -12,7 +12,7 @@ it wakes without polling. Surfaces: CLI, MCP server (T3 Code, Claude Code), Pi e
 | 2 source | `internal/source` (`file`, `cmd`) | what to run to get lines, over any transport | ssh, agents |
 | 3 core | `internal/store` (SQLite, formatting), `internal/proc` (detach, locks, terminate), `internal/jobs` (lifecycle, worker), `internal/follow` (digests, wait, notifiers) | jobs, lines, liveness | agents, env, specific adapters |
 | 4 sink | `internal/deliver` (`stdout`, `jsonl`, `t3:THREAD`; digest text) | how one host hears a digest | sources, env |
-| 5 integration | `internal/tools` (the tail_* tools: MCP and `tool`), `internal/cli` (kong), `pi/tail-mode.ts` (shim), `skills/tail-mode/SKILL.md` | flags/params, wording, env identity | — |
+| 5 integration | `internal/tools` (the tail_* tools: MCP and `tool`; the live view page, built from `ui/`), `internal/cli` (kong), `pi/tail-mode.ts` (shim), `skills/tail-mode/SKILL.md` | flags/params, wording, env identity | — |
 
 Adding a source (zmx, tmux) = one file in `source`; docker exec = one file in `transport`; a new host = one sink
 and/or integration. Only integrations read the environment; identity is `tools.EnvOwner` (trimmed
@@ -56,6 +56,7 @@ func StartNotifier(s, job string, Options) (pid int, err error) // returns at on
 |---|---|---|---|
 | `_job <id>` worker | `jobs.Start` via `proc.Detach` | `<id>.lock`, taken before `Claim` (starting → running + pid) | source ends (unless restart) or stop |
 | notifier `follow --notifier` | `follow.StartNotifier` | `n-<job>-<sha256(deliver)[:6]>.lock` + `notifiers` row | its job ends, or a replacement |
+| waiter `wait --done` | a Claude Code agent, as a background command | `notifiers` row `(job, wait:<thread>)` | its job ends, or `--timeout` |
 | plain `follow` (Monitor recipe, Pi) | the caller | none (per-session) | its job ends (Pi: or a replacement, or session end) |
 
 - No daemon; everything coordinates through SQLite (WAL, `busy_timeout`, `_txlock=immediate`).
@@ -86,7 +87,7 @@ func StartNotifier(s, job string, Options) (pid int, err error) // returns at on
 | `cmd` | `[shell, -c, script]` (shell default bash): `cd -- <dir> \|\| exit 97`, sorted `export K=V` (`PYTHONUNBUFFERED=1 NO_COLOR=1 FORCE_COLOR=0` unless set), then the command. Restart off by default. POSIX shells only. `login` (default: on for ssh, off locally) prefixes `sh -c <profile step> sh`: PATH from the last `__TM_PATH=` line of `"${SHELL:-sh}" -lic`, started in and re-`cd`-ing to the job dir so mise/direnv hooks apply (≤ 10 s via `timeout` if present, its output discarded, kept only if absolute), then exec the job shell. Exit 127 records a hint as the job's `error` (final digest line, `hint:` in read/wait headers). |
 | `zmx` | observe an existing zmx session (`{"session", "backlog"}`; backlog default 50 rows, 0 on resume; restart off by default); see "zmx source". |
 | local defaults | local transport only: empty cmd dir → caller cwd, relative dir/file → absolute; cwd unknown → error. Remote empty dir = remote home. |
-| stream | own process group; lines > 1 MiB cut; after leader exit, or SIGTERM to the group on cancel, drain ≤ 2 s then kill group. Trailing `\r` dropped, text after last `\r` kept, ANSI stripped; lines emptied by that dropped. |
+| stream | own process group; lines > 1 MiB cut; after leader exit, or SIGTERM to the group on cancel, drain ≤ 2 s then kill group. Trailing `\r` dropped, text after last `\r` kept, ANSI stripped; lines emptied by that dropped. With `view`, rows a command redraws are collapsed: see **Live view**. |
 
 ## CLI
 
@@ -103,9 +104,10 @@ and ssh, so `--host` is the only transport flag.
 | `stop <job>` / `jobs` | `tail_stop` / `tail_jobs` | `[--force]` / `[--all]` |
 | `read <job>` / `search <fts>` / `sql <select>` | `tail_read` / `tail_search` / `tail_sql` | the tool's params as flags |
 | `wait <job>` | `tail_wait` | `--until RE [--timeout 30m] [--after -1]` (-1 = from now, as the recipe expects) |
+| `wait <job> --done` | — | `[--timeout 30m]`: until the job ends; exits 0 (success, stopped, or still running at the timeout) or with the job's code |
 | `prune` | `tail_prune` | `[--host H] [--older-than 7d] [--dry-run]`; one target per call (no `--host` = this machine) |
 | `notify <job>` | `tail_notify` | `[--every D] [--match RE] [--after ID]`; to `t3:$T3CODE_THREAD_ID`, else the recipe |
-| `follow <job>` | — | `[--every D] [--match RE] [--max-lines 10] [--after -1] [--deliver stdout\|jsonl\|t3:ID]` |
+| `follow <job>` | — | `[--every D] [--match RE] [--max-lines 10] [--after -1] [--final-only] [--deliver stdout\|jsonl\|t3:ID]` |
 | `mcp`, `_job <id>` | — | stdio MCP server; internal worker |
 | `tool --list`, `tool <name> [JSON\|-] [--client pi]` | any | hidden: the MCP tool set as JSON; one tool's MCP text (tool error: its text on stdout, exit 1); `--client pi` prints `{text, follow?}` |
 
@@ -124,7 +126,8 @@ the CLI's owner wins over the env thread and its cwd is the caller's; MCP and Pi
 
 | Tool | Params | Notes |
 |---|---|---|
-| `tail_start` | `file\|cmd\|source+config, host?, name?, backlog?, restart?, dir?, env?, shell?, login?, durable?, notify_every?, notify_match?` | echoes owner (`this T3 thread` / `this Pi session`, never the raw id), where, dir/path, profile, durable dir; notifier from the job's first line |
+| `tail_start` | `file\|cmd\|source+config, host?, name?, backlog?, restart?, dir?, env?, shell?, login?, durable?, view?, notify_every?, notify_match?, notify_end?` | echoes owner (`this T3 thread` / `this Pi session`, never the raw id), where, dir/path, profile, durable dir; notifier from the job's first line |
+| `tail_view` | `job`, or `tail_start`'s command params | MCP only: shows the job's live terminal in the thread, at any time; starting through it sets `view` and `notify_end`. See **Live view** |
 | `tail_wait` | `job, until, timeout?, after?` | first match + up to 9 lines before it (oldest context dropped over budget) / timeout (last 3 lines) / ended (last 5 lines), each with cursor |
 | `tail_read` | `job, after?, tail?, grep?, limit?` | header: status, total lines, last output |
 | `tail_search` | `query, job?, all?, since?, limit?` | owner-scoped unless `all` or `job`; a query FTS5 rejects is searched as a literal phrase, and the result says so |
@@ -164,6 +167,37 @@ with `triggerTurn` (not registered notifiers).
 - `notifiers(job, deliver, pid, started_at, PK(job, deliver))`.
 - `resume(job PK, bytes)`: a durable job's log offset, written in the same transaction as its lines
   (`AppendAt`). Schema version 2.
+
+- `raw/<job>/`: the recording of a job's raw output, see **Live view**.
+
+## Live view
+
+`tail_view` is an MCP App: T3 Code renders its `ui://` resource (`internal/tools/view.html`, one self-contained
+file; rebuild with `cd ui && npm run build`) in the thread, and the page polls the app-only `tail_view_poll`,
+which is `readOnlyHint` because T3 otherwise asks for permission on every call.
+
+- **Recording**: a job's raw bytes go to `raw/<job>/`, in 16 MiB segments named by their first offset; the
+  last two are kept. So a view can attach at any time: it gets the output so far (the last 1 MiB of a long
+  one), then follows. For a durable job, recording offsets are its log's offsets, so a reattach repeats
+  nothing. A job that cannot be recorded still runs; without a recording the page shows the stored lines.
+  Recordings of jobs that ended over 7 days ago are deleted when another job runs.
+- **`view: true`** runs the command in a terminal made by the target's own `script(1)` (nothing is copied
+  there), so tools print colours and progress bars. Without it the view shows plain output. Works with
+  `durable`; stop also kills the terminal's session.
+- **Redraws** (`internal/source/redraw.go`, `view` jobs only): a multi-line progress display moves the cursor
+  up and prints its rows again. Those rows are held, and only changed ones are stored: every 10 s, once 2 s
+  pass without a redraw, and at the end. So `tail_read`, `until` and `match` can lag by up to 10 s while a
+  display redraws. Rows are tracked, not columns. A durable job's resume offset does not pass held rows. The
+  recording keeps everything.
+
+## Waking a Claude Code agent at the end
+
+In T3 a digest sent with `t3 thread send` shows as a message. For the end of a job, results instead tell a
+Claude agent (`CLAUDE_CODE_ENTRYPOINT=t3-code`) to run `tail-mode wait JOB --done` as a background command: T3
+shows a small `Command "<name> on <host>" finished` row and the agent goes on. The `t3:` notifier still runs
+(`follow --final-only` with `notify_end`) but yields to the waiter: it sends its message only if the waiter was
+killed, lost its agent, or has not reported within 15 s (`internal/follow/done.go`). Digests during the job,
+and other agents, still use messages.
 
 ## Safety
 

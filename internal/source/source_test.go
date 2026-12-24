@@ -245,7 +245,7 @@ func (r *failingReader) Read(p []byte) (int, error) {
 
 func TestReadLinesReturnsReadErrors(t *testing.T) {
 	out := make(chan string, 10)
-	if err := readLines(&failingReader{}, out); !errors.Is(err, io.ErrUnexpectedEOF) {
+	if err := readLines(&failingReader{}, clean, out); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("err %v", err)
 	}
 	close(out)

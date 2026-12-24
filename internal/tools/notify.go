@@ -3,6 +3,9 @@ package tools
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"time"
 
@@ -44,11 +47,14 @@ func (h *handler) notifyTool(ctx context.Context, in NotifyIn) (string, error) {
 		return "", err
 	}
 	return kv(f("job", j.Label()), f("notifications", "on "+h.destination()), f("notify", notifyDesc(n, from))) +
-		helpBlock(endTurn(j.ID)...), nil
+		helpBlock(h.endTurn(j)...), nil
 }
 
 // notifyDesc describes a started notifier with its effective settings.
 func notifyDesc(n follow.Options, from string) string {
+	if n.FinalOnly {
+		return "once, when the job ends"
+	}
 	s := "every " + n.Every.String()
 	if n.Match != "" {
 		s += " · only lines matching /" + n.Match + "/"
@@ -58,13 +64,42 @@ func notifyDesc(n follow.Options, from string) string {
 
 // endTurn is the next step once digests reach the caller. Weak agents otherwise sleep or block in a
 // wait loop while the digests queue behind their turn, or re-arm the notifier after every digest.
-func endTurn(id string) []string {
-	return []string{
+func (h *handler) endTurn(j store.Job) []string {
+	id := j.ID
+	out := []string{
 		"Notifications on. End your turn now: do not sleep, poll, or block waiting; each digest arrives here as a new message " +
 			"and starts your next turn. The notifier keeps running until the job ends — do not call tail_notify again. " +
 			"The last digest says FINISHED and how the job ended.",
 		fmt.Sprintf("When a digest arrives: tail_read job=%s after=<cursor> reads more lines; tail_stop job=%s stops it", id, id),
 	}
+	if h.claude {
+		out = append([]string{"First, so that the end of the job shows as background activity and not as a message: " + waiter(j)}, out...)
+	}
+	return out
+}
+
+// waiter tells a Claude agent in T3 how to get woken once when j ends (see follow.WaitDone). T3 labels the
+// row with the description. A background command may run for 2 h at most.
+func waiter(j store.Job) string {
+	bin := "tail-mode"
+	if exe, err := os.Executable(); err == nil {
+		onPath, _ := exec.LookPath(bin)
+		if a, _ := filepath.EvalSymlinks(onPath); a == "" || a != exe {
+			bin = shellescape.Quote(exe)
+		}
+	}
+	if home := os.Getenv("TAIL_MODE_HOME"); home != "" {
+		bin = "TAIL_MODE_HOME=" + shellescape.Quote(home) + " " + bin
+	}
+	name := j.Name
+	if name == "" {
+		name = store.Clip(store.OneLine(j.Describe), 50)
+	}
+	if j.Target != "" {
+		name += " on " + j.Target
+	}
+	return fmt.Sprintf("call Bash with command=%q, description=%q, run_in_background=true, timeout=7200000",
+		fmt.Sprintf("%s wait %s --done --timeout 115m", bin, j.ID), name)
 }
 
 // recipeLines tell a host without push (Claude Code) how to get woken on job: arm its Monitor tool on

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -72,7 +73,8 @@ func startCursor(s *store.Store, job string, after int64) (int64, error) {
 // o.Match is set, else any line) and o.Every has passed since the previous attempt: o.Every is the
 // minimum gap, and the first news goes out at once. On job end it delivers a final digest (retried,
 // see finalRetry) and returns nil. Returns ctx.Err() on cancel. A failed non-final delivery keeps the
-// news for the next attempt. o is validated first (Validate); o.Deliver is ignored (the caller built sink).
+// news for the next attempt. With o.FinalOnly there is only the final digest. o is validated first
+// (Validate); the caller built sink from o.Deliver, which here only tells whose waiter may report the end.
 func Follow(ctx context.Context, s *store.Store, job store.Job, o Options, sink deliver.Sink) error {
 	if err := o.Validate(); err != nil {
 		return err
@@ -135,10 +137,13 @@ func Follow(ctx context.Context, s *store.Store, job store.Job, o Options, sink 
 				d.ExitCode = &code
 			}
 			d.Error = job.Error
+			if thread, ok := strings.CutPrefix(o.Deliver, "t3:"); ok && waiterReports(s, job.ID, thread) {
+				return nil
+			}
 			finalSummary(s, job, match, &d)
 			return deliverFinal(ctx, sink, d)
 		}
-		if newN > 0 && (match == nil || matched > 0) && time.Since(last) >= o.Every {
+		if !o.FinalOnly && newN > 0 && (match == nil || matched > 0) && time.Since(last) >= o.Every {
 			last = time.Now()
 			if err := sink.Deliver(ctx, d); err != nil {
 				fmt.Fprintln(os.Stderr, "tail-mode follow: deliver:", err) // keep going; the next attempt has the news too
@@ -241,11 +246,12 @@ func WaitCursor(ctx context.Context, s *store.Store, job store.Job, until *regex
 // Options configure a follower. Zero Every/MaxLines mean the defaults; After 0 means from the job's
 // first line, -1 its current end. Deliver is a deliver.New spec, required by StartNotifier.
 type Options struct {
-	Every    time.Duration
-	Match    string
-	MaxLines int
-	After    int64
-	Deliver  string
+	Every     time.Duration
+	FinalOnly bool // only the final digest, when the job ends
+	Match     string
+	MaxLines  int
+	After     int64
+	Deliver   string
 }
 
 // Validate fills in the defaults (so callers report effective values), then rejects an interval below
@@ -353,6 +359,9 @@ func (o Options) FollowArgs(job string) []string {
 		"--every=" + o.Every.String(), "--max-lines=" + strconv.Itoa(o.MaxLines)}
 	if o.Match != "" {
 		args = append(args, "--match="+o.Match)
+	}
+	if o.FinalOnly {
+		args = append(args, "--final-only")
 	}
 	return append(args, "--", job)
 }

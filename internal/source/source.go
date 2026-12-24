@@ -19,6 +19,7 @@ type Spec struct {
 	Kind    string          `json:"kind"`
 	Config  json.RawMessage `json:"config,omitempty"`  // adapter-specific; validated + defaulted by the adapter
 	Restart *bool           `json:"restart,omitempty"` // nil = Source.RestartByDefault()
+	View    bool            `json:"view,omitempty"`    // record raw output for tail_view; a cmd gets a terminal (see view.go)
 }
 
 // Source streams lines until ctx is cancelled or the source ends.

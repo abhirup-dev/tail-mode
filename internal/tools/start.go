@@ -32,6 +32,8 @@ type StartIn struct {
 	Restart     *bool             `json:"restart,omitempty" jsonschema:"restart when the source ends (default: file yes, cmd and zmx no)"`
 	NotifyEvery string            `json:"notify_every,omitempty" jsonschema:"${everyDoc}"`
 	NotifyMatch string            `json:"notify_match,omitempty" jsonschema:"regex: only digest matching lines"`
+	NotifyEnd   *bool             `json:"notify_end,omitempty" jsonschema:"get woken once, when the job ends (default: tail_view yes, tail_start no; notify_every and notify_match include it)"`
+	View        bool              `json:"view,omitempty" jsonschema:"cmd only: run it in a terminal, so that tail_view shows colours and progress bars. Set it for commands the user may want to watch (installs, updates, builds, training). Without it tail_view can still attach at any time, to plain output"`
 }
 
 const startUsage = `give exactly one of cmd="<command>" (+ dir="<absolute dir>"), file="<absolute path>", or source="<kind>" + config={...}`
@@ -39,7 +41,7 @@ const startUsage = `give exactly one of cmd="<command>" (+ dir="<absolute dir>")
 // startOpts maps the tool params onto jobs.StartOpts (local defaults not yet applied); adapters
 // validate their own config in jobs.Start.
 func startOpts(in StartIn) (jobs.StartOpts, error) {
-	o := jobs.StartOpts{Name: in.Name, Spec: source.Spec{Restart: in.Restart}}
+	o := jobs.StartOpts{Name: in.Name, Spec: source.Spec{Restart: in.Restart, View: in.View}}
 	if in.Host != "" {
 		o.Transport, o.Target = "ssh", in.Host
 	}
@@ -100,6 +102,13 @@ func (h *handler) start(ctx context.Context, in StartIn) (string, error) {
 			return "", err
 		}
 	}
+	wantEnd := !wantNotify && in.NotifyEnd != nil && *in.NotifyEnd
+	if wantEnd && !h.claude {
+		wantNotify, n = true, follow.Options{FinalOnly: true}
+		if err := n.Validate(); err != nil {
+			return "", err
+		}
+	}
 	j, err := startJob(h.s, o)
 	if errors.Is(err, source.ErrNeedAbsolute) {
 		why := fmt.Sprintf("%v; this server cannot see your current dir", err)
@@ -131,6 +140,16 @@ func (h *handler) start(ctx context.Context, in StartIn) (string, error) {
 		fmt.Sprintf("tail_read job=%s reads its output; tail_stop job=%s stops it", j.ID, j.ID),
 	}
 	switch {
+	case wantEnd && h.claude:
+		out += kv(f("notifications", "off until you run the background command below"))
+		help = []string{
+			"To get woken when the job ends, " + waiter(j),
+			"Then end your turn: do not sleep, poll, or block waiting. The command exits when the job ends and prints how it ended",
+			help[1],
+		}
+	case h.claude && !wantNotify:
+		out += kv(f("notifications", "off; tail_notify sends digests "+h.destination()))
+		help = append(help, "To get woken when the job ends, "+waiter(j))
 	case !wantNotify && h.pushes():
 		out += kv(f("notifications", "off; tail_notify sends digests "+h.destination()))
 	case !wantNotify:
@@ -144,7 +163,7 @@ func (h *handler) start(ctx context.Context, in StartIn) (string, error) {
 			help = append(help[:1], fmt.Sprintf("tail_notify job=%s retries the notifier", j.ID))
 		} else {
 			out += kv(f("notifications", "on "+h.destination()), f("notify", notifyDesc(n, "the job's first line")))
-			help = endTurn(j.ID)
+			help = h.endTurn(j)
 		}
 	}
 	return out + helpBlock(help...), nil

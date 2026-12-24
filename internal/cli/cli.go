@@ -291,13 +291,51 @@ func (c *sqlCmd) tool() (string, any) {
 
 type waitCmd struct {
 	Job      string        `arg:"" help:"Job id or name."`
-	Until    string        `required:"" help:"Regex to wait for." placeholder:"RE"`
-	Timeout  time.Duration `default:"30m" help:"Give up after this long (exit 3)."`
+	Until    string        `xor:"for" required:"" help:"Regex to wait for." placeholder:"RE"`
+	Done     bool          `xor:"for" required:"" help:"Wait for the job to end, print how it ended, and exit 0 if it succeeded. For an agent's background command: its exit wakes the agent."`
+	Timeout  time.Duration `default:"30m" help:"Give up after this long (exit 3; with --done exit 0)."`
 	After    int64         `default:"-1" help:"Start cursor (-1 = the job's current end)." placeholder:"ID"`
 	ownerOpt `embed:""`
 }
 
-func (c *waitCmd) Run() error { return runTool(c) }
+func (c *waitCmd) Run() error {
+	if !c.Done {
+		return runTool(c)
+	}
+	s, err := store.Open("")
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	j, err := s.GetJob(c.Job, c.Owner)
+	if err != nil {
+		return err
+	}
+	sink, err := deliver.New("stdout", tools.More)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signalCtx()
+	defer stop()
+	ended, err := follow.WaitDone(ctx, s, j, tools.EnvThread(), c.Timeout, sink, follow.StartNotifier)
+	if err != nil {
+		return err
+	}
+	if !ended {
+		fmt.Printf("[tail-mode] %s is still running after %s. Run the same command in the background again to keep waiting.\n", j.Label(), c.Timeout)
+		return nil
+	}
+	if j, err = s.GetJob(j.ID, ""); err != nil {
+		return err
+	}
+	switch {
+	case j.Status == "exited" && j.ExitCode != 0:
+		return ExitError{Code: j.ExitCode}
+	case j.Status != "exited" && j.Status != "stopped":
+		return ExitError{Code: 1}
+	}
+	return nil
+}
 
 func (c *waitCmd) tool() (string, any) {
 	return "tail_wait", tools.WaitIn{Caller: c.caller(), Job: c.Job, Until: c.Until, Timeout: c.Timeout.String(), After: &c.After}
@@ -323,6 +361,7 @@ type followCmd struct {
 	Job      string        `arg:"" help:"Job id or name."`
 	Every    time.Duration `default:"${every}" help:"Minimum time between digests (min ${minEvery})."`
 	Match    string        `help:"Only digest lines matching this regex." placeholder:"RE"`
+	Final    bool          `name:"final-only" help:"Only one digest, when the job ends."`
 	MaxLines int           `default:"${maxLines}" help:"Lines per digest."`
 	After    int64         `default:"-1" help:"Start cursor (-1 = the job's current end)." placeholder:"ID"`
 	Deliver  string        `default:"stdout" help:"Sink: stdout | jsonl | t3:THREAD."`
@@ -353,7 +392,7 @@ func (c *followCmd) Run() error {
 	}
 	ctx, stop := signalCtx()
 	defer stop()
-	err = follow.Follow(ctx, s, j, follow.Options{Every: c.Every, Match: c.Match, MaxLines: c.MaxLines, After: c.After}, sink)
+	err = follow.Follow(ctx, s, j, follow.Options{Every: c.Every, Match: c.Match, MaxLines: c.MaxLines, After: c.After, FinalOnly: c.Final, Deliver: c.Deliver}, sink)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

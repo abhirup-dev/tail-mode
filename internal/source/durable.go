@@ -65,7 +65,7 @@ func (durable) Stream(context.Context, transport.Transport, bool, func([]string)
 // so a group kill still leaves an exit status. pid and exit are written to a temp file and renamed.
 const jobWrapper = `d=$1; shift; echo $$ >"$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"; trap '' HUP; trap : INT TERM; ` +
 	`b=; command -v stdbuf >/dev/null 2>&1 && b='stdbuf -oL -eL'; ` +
-	`$b "$@" </dev/null >>"$d/log" 2>&1; echo $? >"$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"`
+	`TM_TTY="$d/tty" $b "$@" </dev/null >>"$d/log" 2>&1; echo $? >"$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"`
 
 // followScript is Follow's remote side; its args are key, offset, launch (1/0), nonce, jobWrapper, then the
 // job's argv. Without launch, a missing dir prints the end marker "… gone". It launches the job if its dir
@@ -105,9 +105,10 @@ const killScript = `d="$HOME/.cache/tail-mode/jobs/$1"
 [ -d "$d" ] && [ ! -e "$d/exit" ] || exit 0
 p=$(cat "$d/pid" 2>/dev/null)
 if [ -n "$p" ]; then
-  kill -TERM -"$p" 2>/dev/null
-  i=0; while [ $i -lt 10 ] && kill -0 -"$p" 2>/dev/null; do sleep 0.5 2>/dev/null || sleep 1; i=$((i+1)); done
-  kill -KILL -"$p" 2>/dev/null
+  t=$(cat "$d/tty" 2>/dev/null)
+  kill -TERM -"$p" ${t:+-"$t"} 2>/dev/null
+  i=0; while [ $i -lt 10 ] && { kill -0 -"$p" || { [ -n "$t" ] && kill -0 -"$t"; }; } 2>/dev/null; do sleep 0.5 2>/dev/null || sleep 1; i=$((i+1)); done
+  kill -KILL -"$p" ${t:+-"$t"} 2>/dev/null
 fi
 [ -e "$d/exit" ] || { echo 137 >"$d/exit.tmp" && mv "$d/exit.tmp" "$d/exit"; }`
 
@@ -121,7 +122,7 @@ func (d durable) Follow(ctx context.Context, t transport.Transport, key string, 
 		l = "1"
 	}
 	argv := append([]string{"sh", "-c", followScript, "sh", key, strconv.FormatInt(offset, 10), l, nonce, jobWrapper},
-		d.argv(t.Target() != "")...)
+		d.argv(t.Target() != "", terminal(ctx))...)
 
 	inR, inW, err := os.Pipe()
 	if err != nil {
@@ -150,18 +151,29 @@ func (d durable) Follow(ctx context.Context, t transport.Transport, key string, 
 	}
 
 	lines := make(chan rawLine, batchLines)
-	var readErr error
-	go func() { readErr = readRaw(outR, []byte(marker), lines); close(lines) }()
+	var (
+		readErr error
+		screen  *redraws
+		cleaner = clean
+	)
+	if terminal(ctx) { // the loop below cleans the lines
+		screen, cleaner = &redraws{}, uncleaned
+	}
+	go func() {
+		readErr = readRaw(recordLog(ctx, outR, offset, marker), []byte(marker), cleaner, lines)
+		close(lines)
+	}()
 	tick := time.NewTicker(batchEvery)
 	defer tick.Stop()
 	var (
 		batch []string
 		end   *End
-		next  = offset
+		next  = offset // past every line read
+		safe  = offset // past every line emitted or in batch: next, unless screen holds rows
 	)
 	flush := func() {
 		if len(batch) > 0 {
-			emit(batch, next)
+			emit(batch, safe)
 			batch = nil
 		}
 	}
@@ -176,16 +188,31 @@ func (d durable) Follow(ctx context.Context, t transport.Transport, key string, 
 				end = parseEnd(l.end)
 			default:
 				next += l.n
-				if l.keep {
-					if batch = append(batch, l.text); len(batch) >= batchLines {
-						flush()
-					}
+				if screen != nil {
+					batch = append(batch, screen.line([]byte(l.text), time.Now())...)
+				} else if l.keep {
+					batch = append(batch, l.text)
+				}
+				if screen == nil || !screen.held() {
+					safe = next
+				}
+				if len(batch) >= batchLines {
+					flush()
 				}
 			}
 		case <-tick.C:
+			if screen != nil {
+				if batch = append(batch, screen.tick(time.Now())...); !screen.held() {
+					safe = next
+				}
+			}
 			flush()
 		}
 	}
+	if screen != nil {
+		batch = append(batch, screen.end(time.Now())...)
+	}
+	safe = next
 	flush()
 	waitErr := cmd.Wait()
 	switch {
@@ -252,7 +279,7 @@ type rawLine struct {
 // readRaw is readLines for durable jobs: each complete line also carries its raw size, so the offset it
 // resumes from never splits or skips a line, and a last line without "\n" (the link dropped mid-line) is
 // not sent; it is read again on resume. A line starting with marker is the end marker.
-func readRaw(r io.Reader, marker []byte, out chan<- rawLine) error {
+func readRaw(r io.Reader, marker []byte, clean func([]byte) (string, bool), out chan<- rawLine) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var (
 		line []byte

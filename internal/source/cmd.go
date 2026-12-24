@@ -76,17 +76,20 @@ func (c CmdConfig) validate() error {
 type command struct{ CmdConfig }
 
 func (c command) Stream(ctx context.Context, t transport.Transport, _ bool, emit func([]string)) error {
-	return stream(ctx, t, c.argv(t.Target() != ""), emit)
+	return stream(ctx, t, c.argv(t.Target() != "", terminal(ctx)), emit)
 }
 
 // argv is [shell, "-c", script]: one script so that it behaves the same over every transport. With the
 // profile on, sh runs profileStep first and then execs it.
-func (c command) argv(remote bool) []string {
+func (c command) argv(remote, tty bool) []string {
 	sh := c.Shell
 	if sh == "" {
 		sh = DefaultShell
 	}
-	argv := []string{sh, "-c", c.script()}
+	argv := []string{sh, "-c", c.script(tty)}
+	if tty {
+		argv = inTerminal(argv)
+	}
 	if c.profile(remote) {
 		argv = append([]string{"sh", "-c", c.profileStep(), "sh"}, argv...)
 	}
@@ -138,12 +141,15 @@ func ExitHint(spec Spec, target string, code int) string {
 }
 
 // script is `cd -- DIR || exit 97`, then `export K=V` per env var (sorted), then the command.
-func (c command) script() string {
+func (c command) script(tty bool) string {
 	var b strings.Builder
 	if c.Dir != "" {
 		b.WriteString("cd -- " + shellPath(c.Dir) + " || exit 97\n")
 	}
 	env := maps.Clone(defaultEnv)
+	if tty {
+		env = maps.Clone(terminalEnv)
+	}
 	maps.Copy(env, c.Env)
 	for _, k := range slices.Sorted(maps.Keys(env)) {
 		b.WriteString("export " + k + "=" + transport.Quote(env[k]) + "\n")

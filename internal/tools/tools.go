@@ -74,12 +74,13 @@ var (
 	startNotifier = follow.StartNotifier
 )
 
-func envThread() string { return strings.TrimSpace(os.Getenv("T3CODE_THREAD_ID")) }
+// EnvThread is the caller's T3 thread ("" = none).
+func EnvThread() string { return strings.TrimSpace(os.Getenv("T3CODE_THREAD_ID")) }
 
 // EnvOwner is the caller's identity from the env ("" = none): its T3 thread, else $TAIL_MODE_OWNER (set by
 // the Pi extension per session). The one identity source for the CLI's --owner default, MCP and `tool`.
 func EnvOwner() string {
-	if t := envThread(); t != "" {
+	if t := EnvThread(); t != "" {
 		return t
 	}
 	return strings.TrimSpace(os.Getenv("TAIL_MODE_OWNER"))
@@ -112,6 +113,7 @@ func newServer(h *handler) *mcp.Server {
 				return res, nil
 			})
 	}
+	h.addView(srv)
 	return srv
 }
 
@@ -189,10 +191,12 @@ type handler struct {
 	c            Client
 	shared       bool
 	thread, self string
+	claude       bool // a Claude agent in T3: a background command's exit wakes it, see waiter
 }
 
 func newHandler(s *store.Store, c Client) *handler {
-	return &handler{s: s, c: c, thread: envThread(), self: EnvOwner()}
+	return &handler{s: s, c: c, thread: EnvThread(), self: EnvOwner(),
+		claude: EnvThread() != "" && !c.Pi && os.Getenv("CLAUDE_CODE_ENTRYPOINT") == "t3-code"}
 }
 
 // Tool is one tool: what clients list, and call, which validates JSON args against InputSchema, runs the

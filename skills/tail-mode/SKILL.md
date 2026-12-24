@@ -46,6 +46,13 @@ tail-mode start --name dev --source zmx --config '{"session":"dev","backlog":50}
 `--owner O` scopes job names and new jobs (default `$T3CODE_THREAD_ID`, else `$TAIL_MODE_OWNER`;
 `--owner=` is the shared namespace).
 
+## Show it to the user (T3 Code)
+
+When the user wants to see or watch a job, call `tail_view` with its id: the live terminal opens in the
+thread, with the output so far. It works on any running job, at any time, local or remote. Start commands
+the user may want to watch (installs, updates, builds, training) with `view: true`, so they keep their
+colours and progress bars. MCP only; the CLI has no equivalent.
+
 ## Pitfalls
 
 - `command not found` (exit 127; nvm, pyenv, mise, ~/.local/bin …): with `--host` the job first takes
@@ -57,7 +64,8 @@ tail-mode start --name dev --source zmx --config '{"session":"dev","backlog":50}
 - `--env K=V` is exported on the target host; your own shell's env is not passed. `PYTHONUNBUFFERED=1` (Python
   output arrives line by line) and `NO_COLOR=1 FORCE_COLOR=0` are set unless given.
 - stdout and stderr are merged in write order. ANSI escapes are stripped; carriage-return progress keeps
-  only the text after the last `\r`.
+  only the text after the last `\r`. With `view: true`, a multi-line progress display is stored as its
+  changed rows every 10 s, so reads and matches on it can lag by that much.
 
 ## Getting woken without push (Claude Code)
 
@@ -67,7 +75,11 @@ tail-mode start --name dev --source zmx --config '{"session":"dev","backlog":50}
 tail-mode follow <job> --every 30s [--match RE] [--after 0]   # one event per digest; exits after the final one
 ```
 
-or run in the background `tail-mode wait <job> --until RE --timeout 30m [--after 0]` (exit 0 match, 3
+or, to be woken only when it ends, run `tail-mode wait <job> --done --timeout 115m` in the background (exits
+with the job's code; at the timeout it says so and exits 0: run it again). In T3 Code, set `notify_end: true`
+in `tail_start`: its result gives this command ready to run.
+
+To wake on a line, run in the background `tail-mode wait <job> --until RE --timeout 30m [--after 0]` (exit 0 match, 3
 timeout, 4 job ended). `tail_start`/`tail_notify` print this recipe when nothing can be pushed. Prefer
 `--match` over frequent unfiltered digests: each digest costs a turn.
 

@@ -65,8 +65,15 @@ func stream(ctx context.Context, t transport.Transport, argv []string, emit func
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	lines := make(chan string, batchLines)
-	var readErr error
-	go func() { readErr = readLines(outR, lines); close(lines) }()
+	var (
+		readErr error
+		screen  *redraws
+		cleaner = clean
+	)
+	if terminal(ctx) { // the loop below cleans the lines
+		screen, cleaner = &redraws{}, uncleaned
+	}
+	go func() { readErr = readLines(record(ctx, outR), cleaner, lines); close(lines) }()
 
 	tick := time.NewTicker(batchEvery)
 	defer tick.Stop()
@@ -96,10 +103,18 @@ func stream(ctx context.Context, t transport.Transport, argv []string, emit func
 				}
 				continue
 			}
-			if batch = append(batch, l); len(batch) >= batchLines {
+			if screen != nil {
+				batch = append(batch, screen.line([]byte(l), time.Now())...)
+			} else {
+				batch = append(batch, l)
+			}
+			if len(batch) >= batchLines {
 				flush()
 			}
 		case <-tick.C:
+			if screen != nil {
+				batch = append(batch, screen.tick(time.Now())...)
+			}
 			flush()
 		case waitErr = <-exited:
 			leaderDone, exited = true, nil
@@ -115,6 +130,9 @@ func stream(ctx context.Context, t transport.Transport, argv []string, emit func
 				drain = time.After(drainAfter)
 			}
 		}
+	}
+	if screen != nil {
+		batch = append(batch, screen.end(time.Now())...)
 	}
 	flush()
 	killGroup(pgid) // leftovers that closed their output but outlived the leader
@@ -142,7 +160,7 @@ func clean(raw []byte) (line string, ok bool) {
 	if len(bytes.TrimSuffix(raw, []byte("\r"))) == 0 { // blank, including a blank CRLF line
 		return "", true
 	}
-	b := bytes.TrimRight(raw, "\r")
+	b := bytes.TrimRight(bytes.TrimPrefix(raw, []byte(eofEcho)), "\r")
 	if i := bytes.LastIndexByte(b, '\r'); i >= 0 {
 		b = b[i+1:]
 	}
@@ -153,9 +171,12 @@ func clean(raw []byte) (line string, ok bool) {
 	return line, line != ""
 }
 
+// uncleaned passes a line on for redraws, which needs its escape sequences.
+func uncleaned(raw []byte) (string, bool) { return string(raw), true }
+
 // readLines sends each line of r (without "\n"), cleaned by clean, to out. Lines longer than maxLine
 // are cut at maxLine bytes and the rest of the line is discarded. Returns nil at EOF, else the read error.
-func readLines(r io.Reader, out chan<- string) error {
+func readLines(r io.Reader, clean func([]byte) (string, bool), out chan<- string) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var line []byte
 	cut := false
