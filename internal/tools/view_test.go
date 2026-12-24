@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -63,7 +64,8 @@ func TestViewWakesAtTheEnd(t *testing.T) {
 	args := map[string]any{"cmd": "make", "dir": "/abs", "name": "build"}
 	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "t3-code")
 	out := call(t, client(t, testStore(t)), "tail_view", args)
-	has(t, "claude", out, " --done --timeout 115m", "run_in_background=true", "end your turn")
+	exe, _ := os.Executable() // not just tail-mode: the agent's PATH may have another version
+	has(t, "claude", out, exe+" wait ", " --done --timeout 115m", "run_in_background=true", "end your turn")
 	if len(notes()) != 0 {
 		t.Errorf("notifiers %+v", notes())
 	}

@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"time"
 
@@ -78,19 +76,23 @@ func (h *handler) endTurn(j store.Job) []string {
 	return out
 }
 
-// waiter tells a Claude agent in T3 how to get woken once when j ends (see follow.WaitDone). T3 labels the
-// row with the description. A background command may run for 2 h at most.
-func waiter(j store.Job) string {
+// self is the shell command for this very binary and state dir: the agent's shell may find another version
+// on its PATH, or none.
+func self() string {
 	bin := "tail-mode"
 	if exe, err := os.Executable(); err == nil {
-		onPath, _ := exec.LookPath(bin)
-		if a, _ := filepath.EvalSymlinks(onPath); a == "" || a != exe {
-			bin = shellescape.Quote(exe)
-		}
+		bin = shellescape.Quote(exe)
 	}
 	if home := os.Getenv("TAIL_MODE_HOME"); home != "" {
 		bin = "TAIL_MODE_HOME=" + shellescape.Quote(home) + " " + bin
 	}
+	return bin
+}
+
+// waiter tells a Claude agent in T3 how to get woken once when j ends (see follow.WaitDone). T3 labels the
+// row with the description. A background command may run for 2 h at most.
+func waiter(j store.Job) string {
+	bin := self()
 	name := j.Name
 	if name == "" {
 		name = store.Clip(store.OneLine(j.Describe), 50)
@@ -114,8 +116,8 @@ func recipeLines(job string, n follow.Options) []string {
 	}
 	if n.FinalOnly {
 		return []string{
-			fmt.Sprintf("To get woken when it ends, run in background: tail-mode wait %s --done --timeout 115m", job),
-			fmt.Sprintf("or arm the Monitor tool with: tail-mode follow %s --final-only", job),
+			fmt.Sprintf("To get woken when it ends, run in background: %s wait %s --done --timeout 115m", self(), job),
+			fmt.Sprintf("or arm the Monitor tool with: %s follow %s --final-only", self(), job),
 		}
 	}
 	return []string{
