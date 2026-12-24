@@ -226,6 +226,7 @@ func TestPruneNoRoot(t *testing.T) {
 func TestPruneRealDurableJob(t *testing.T) {
 	s := testutil.Store(t)
 	j, dir := startDurable(t, s, `echo one; sleep 1; echo two`)
+	testutil.WaitFor(t, 5*time.Second, func() bool { _, err := os.Stat(dir); return err == nil }) // launched
 	tr, _ := transport.New("local", "")
 	rep, err := Prune(context.Background(), s, tr, PruneOpts{})
 	if err != nil || len(rep.Pruned) != 0 || rep.Kept[KeptRunning] != 1 {
