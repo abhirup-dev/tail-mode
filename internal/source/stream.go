@@ -160,7 +160,7 @@ func clean(raw []byte) (line string, ok bool) {
 	if len(bytes.TrimSuffix(raw, []byte("\r"))) == 0 { // blank, including a blank CRLF line
 		return "", true
 	}
-	b := bytes.TrimRight(bytes.TrimPrefix(raw, []byte(eofEcho)), "\r")
+	b := bytes.TrimRight(raw, "\r")
 	if i := bytes.LastIndexByte(b, '\r'); i >= 0 {
 		b = b[i+1:]
 	}

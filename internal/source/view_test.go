@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -182,7 +183,7 @@ func TestTerminalStop(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	pid := filepath.Join(t.TempDir(), "pid")
-	src, err := New(Spec{Kind: "cmd", Config: json.RawMessage(`{"cmd":"trap '' HUP TERM; echo $$ >` + pid + `; echo \"[$TM_TTY]\"; while :; do sleep 1; done"}`)})
+	src, err := New(Spec{Kind: "cmd", Config: json.RawMessage(`{"cmd":"trap 'echo bye' TERM; trap '' HUP; echo $$ >` + pid + `; echo \"[$TM_TTY]\"; while :; do sleep 1; done"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +203,7 @@ func TestTerminalStop(t *testing.T) {
 	cancel()
 	<-ended
 	testutil.WaitFor(t, 3*time.Second, func() bool { return syscall.Kill(child, 0) != nil })
-	if left, _ := os.ReadDir(tmp); len(left) != 0 || len(lines) != 1 || lines[0] != "[]" {
+	if left, _ := os.ReadDir(tmp); len(left) != 0 || lines[0] != "[]" || lines[len(lines)-1] != "bye" { // what it prints on TERM is kept
 		t.Errorf("left %v, lines %q", left, lines)
 	}
 }
@@ -229,13 +230,14 @@ func TestTerminalIgnoresInheritedFile(t *testing.T) {
 // A viewed durable job followed again after a link drop goes on with the same screen: a row that is only
 // drawn again is not stored twice.
 func TestDurableScreenOutlivesLink(t *testing.T) {
-	d, home := durableSource(t, `echo fixed; while [ ! -e "$HOME/go" ]; do sleep 0.1; done; printf '\033[Afixed\nend\n'`)
+	d, home := durableSource(t, `printf 'A\nB\nC\n'; sleep 0.5; printf '\033[2AB\n'; echo x >"$HOME/drawn"; while [ ! -e "$HOME/go" ]; do sleep 0.1; done; printf '\nend\n'`)
 	ctx := WithTerminal(context.Background())
 	var c offsetCollector
 	link, drop := context.WithCancel(ctx)
 	ended := make(chan *End, 1)
 	go func() { e, _ := d.Follow(link, local(t), "k", 0, true, c.emit); ended <- e }()
-	testutil.WaitFor(t, 10*time.Second, func() bool { l, _ := c.get(); return len(l) > 0 })
+	testutil.WaitFor(t, 10*time.Second, func() bool { _, err := os.Stat(filepath.Join(home, "drawn")); return err == nil })
+	time.Sleep(1200 * time.Millisecond) // the follow script reads every 0.5 s
 	drop()
 	if e := <-ended; e != nil {
 		t.Fatalf("ended: %+v", e)
@@ -247,7 +249,64 @@ func TestDurableScreenOutlivesLink(t *testing.T) {
 	if e, err := d.Follow(ctx, local(t), "k", off, false, c.emit); e == nil || err != nil {
 		t.Fatal(e, err)
 	}
-	if l, _ := c.get(); strings.Join(l, "|") != "fixed|end" {
+	if l, _ := c.get(); strings.Join(l, "|") != "A|B|C|end" {
 		t.Errorf("lines %q", l)
+	}
+}
+
+// A stop while the terminal is still starting: the command never runs on, however slow the start is.
+func TestTerminalStopWhileStarting(t *testing.T) {
+	script, err := exec.LookPath("script")
+	if err != nil {
+		t.Skip("no script")
+	}
+	bin, out, tmp := t.TempDir(), t.TempDir(), t.TempDir()
+	for name, sh := range map[string]string{
+		"script": "case $1 in --version) exec " + script + " --version;; esac\n" +
+			`sleep "$(printf %s "$*" | tr '\n' ' ' | sed 's/.*DELAY=\([0-9.]*\).*/\1/')"` + "\nexec " + script + ` "$@"`,
+		"stty": "sleep 0.15",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+sh+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("TMPDIR", tmp)
+	var wg sync.WaitGroup
+	for _, delay := range []string{"0", "0.05", "0.1", "0.15", "0.2", "0.25", "0.3", "0.6"} {
+		src, err := New(Spec{Kind: "cmd", Config: json.RawMessage(`{"cmd":"DELAY=` + delay + `; trap '' HUP TERM; sleep 2; echo x >` + out + `/$DELAY"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(WithTerminal(context.Background()), 400*time.Millisecond)
+			defer cancel()
+			_ = src.Stream(ctx, local(t), false, func([]string) {})
+		}()
+	}
+	wg.Wait()
+	time.Sleep(2500 * time.Millisecond)
+	if ran, _ := os.ReadDir(out); len(ran) != 0 {
+		t.Errorf("ran on after the stop: %v", ran)
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("left %v", left)
+	}
+}
+
+// Without a usable script or temp dir the command runs as it is, with nothing added to its output.
+func TestTerminalFallback(t *testing.T) {
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	src, err := New(Spec{Kind: "cmd", Config: json.RawMessage(`{"cmd":"echo a; exit 4"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	err = src.Stream(WithTerminal(context.Background()), local(t), false, func(l []string) { lines = append(lines, l...) })
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 4 || strings.Join(lines, "|") != "a" {
+		t.Errorf("%q %v", lines, err)
 	}
 }

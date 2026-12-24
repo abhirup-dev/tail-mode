@@ -73,17 +73,23 @@ func (f sinkFunc) Deliver(ctx context.Context, d deliver.Digest) error { return 
 // expected, the agent was asked to start one and may not have yet (a job can be faster than its agent).
 func waiterReports(s *store.Store, job, thread string, expected bool) bool {
 	claim := claimName(thread)
-	end := time.Now().Add(yieldWait)
-	for {
-		proc.WaitUnlocked(NotifierLock(s, job, claim), time.Until(end))
+	for end := time.Now().Add(yieldWait); ; time.Sleep(50 * time.Millisecond) {
+		// A waiter takes the lock, then writes its row; at the end it sets the row to reported, then unlocks.
+		// So a row read after the lock was seen free is final.
+		free := !proc.Locked(NotifierLock(s, job, claim))
 		n, ok, err := s.GetNotifier(job, claim)
-		if err == nil && ok {
-			return n.PID == reported
-		}
-		if !expected || time.Now().After(end) {
+		switch {
+		case err == nil && ok && n.PID == reported:
+			return true
+		case time.Now().After(end):
+			return false
+		case free && ok && !proc.Locked(NotifierLock(s, job, claim)): // it died, unless it only just registered
+			if n2, ok2, err := s.GetNotifier(job, claim); err == nil && ok2 && n2 == n {
+				return false
+			}
+		case free && !ok && !expected:
 			return false
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
 }
 

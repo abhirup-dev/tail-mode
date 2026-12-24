@@ -170,10 +170,12 @@ func (d durable) Follow(ctx context.Context, t transport.Transport, key string, 
 		next  = offset // past every line read
 		safe  = offset // past every line emitted or in batch: next, unless screen holds rows
 	)
+	sent := offset
 	flush := func() {
-		if len(batch) > 0 {
+		// A redraw that changed nothing has no lines but moved the cursor: read again, it would draw elsewhere.
+		if len(batch) > 0 || screen != nil && safe > sent {
 			emit(batch, safe)
-			batch = nil
+			batch, sent = nil, safe
 		}
 	}
 	for lines != nil {

@@ -31,32 +31,45 @@ var terminalEnv = map[string]string{"PYTHONUNBUFFERED": "1", "PAGER": "cat", "GI
 // status. With neither (BusyBox has another one), argv runs without a terminal.
 //
 // The terminal is its own session, out of reach of a kill of the caller's group, so terminalWrapper stays
-// in that group and passes the kill on. Its $1 is the script for the terminal, $2 how many tenths of a
-// second the command gets between TERM and KILL: less than the caller's own grace.
+// in that group and passes the kill on. Its args are the script for the terminal, how many tenths of a
+// second the command gets between TERM and KILL (less than the caller's own grace), then argv.
 func inTerminal(argv []string, grace int) []string {
 	words := make([]string, len(argv))
 	for i, a := range argv {
 		words[i] = transport.Quote(a)
 	}
-	inner := fmt.Sprintf(`stty cols %d rows %d 2>/dev/null; echo $$ >"$TM_TTY"; unset TM_TTY; exec %s`, ViewCols, ViewRows, strings.Join(words, " "))
-	return []string{"sh", "-c", terminalWrapper, "sh", inner, strconv.Itoa(grace)}
+	inner := fmt.Sprintf(`echo $$ >"$TM_TTY/pid" && [ ! -e "$TM_TTY/stop" ] || exit 143; unset TM_TTY; stty cols %d rows %d 2>/dev/null; exec %s`,
+		ViewCols, ViewRows, strings.Join(words, " "))
+	return append([]string{"sh", "-c", terminalWrapper, "sh", inner, strconv.Itoa(grace)}, argv...)
 }
 
-// terminalWrapper always sets TM_TTY itself and the terminal unsets it before the command starts, so a
-// job started from inside a job never sees the outer one's.
-const terminalWrapper = `case "$(script --version 2>/dev/null </dev/null)" in *util-linux*) k=linux;; *)
+// terminalWrapper and the terminal meet in a temp dir, TM_TTY (always the wrapper's own, and unset before
+// the command starts, so a job started from inside a job never sees the outer one's). The terminal writes
+// pid, then looks for stop; a stop writes stop, then looks for pid. So whichever comes first, a stopped
+// command is killed or never starts. script runs outside the caller's group (setsid, or set -m on
+// BSD/macOS): a TERM must not end it before it has passed on what the command prints while it shuts down.
+const terminalWrapper = `inner=$1 g=$2; shift 2
+case "$(script --version 2>/dev/null </dev/null)" in *util-linux*) k=linux;; *)
   case "$(uname -s)" in Darwin|*BSD|DragonFly) command -v script >/dev/null 2>&1 && k=bsd || k=;; *) k=;; esac;; esac
-[ -n "$k" ] && TM_TTY=$(mktemp "${TMPDIR:-/tmp}/tail-mode.XXXXXX" 2>/dev/null) || { unset TM_TTY; exec sh -c "$1"; }
-export TM_TTY
-send() { t=$(cat "$TM_TTY" 2>/dev/null); [ -n "$t" ] && kill "-$1" "-$t" 2>/dev/null; }
-end() { trap '' TERM INT HUP; send TERM; i=0
-  while [ $i -lt "$g" ] && send 0; do sleep 0.1 2>/dev/null || { sleep 1; i=$((i+9)); }; i=$((i+1)); done
-  send KILL; rm -f "$TM_TTY"; exit 143; }
-g=$2; trap end TERM INT HUP
-if [ $k = linux ]; then script -qefc "$1" /dev/null </dev/null &
-else script -q /dev/null sh -c "$1" </dev/null & fi
-wait $!; rc=$?
-send KILL; rm -f "$TM_TTY"; exit $rc`
+[ -n "$k" ] && TM_TTY=$(mktemp -d "${TMPDIR:-/tmp}/tail-mode.XXXXXX" 2>/dev/null) || { unset TM_TTY; exec "$@"; }
+export TM_TTY; s=
+send() { t=$(cat "$TM_TTY/pid" 2>/dev/null); [ -n "$t" ] && kill "-$1" "-$t" 2>/dev/null; }
+clean() { rm -f "$TM_TTY/pid" "$TM_TTY/stop"; rmdir "$TM_TTY" 2>/dev/null; }
+end() { trap '' TERM INT HUP; : >"$TM_TTY/stop"
+  if send TERM; then i=0
+    while [ $i -lt "$g" ] && send 0; do sleep 0.1 2>/dev/null || { sleep 1; i=$((i+9)); }; i=$((i+1)); done
+    send KILL
+  elif [ -n "$s" ]; then kill -KILL "-$s" "$s" 2>/dev/null; fi
+  if [ -n "$s" ]; then (sleep 0.3 2>/dev/null || sleep 1; kill -KILL "-$s" "$s") >/dev/null 2>&1 & wait "$s" 2>/dev/null; fi
+  clean; exit 143; }
+trap end TERM INT HUP
+if [ $k = linux ]; then
+  if command -v setsid >/dev/null 2>&1; then setsid script -qefc "$inner" /dev/null </dev/null &
+  else script -qefc "$inner" /dev/null </dev/null & fi
+  s=$!
+else set -m 2>/dev/null; script -q /dev/null sh -c "$inner" </dev/null & s=$!; set +m 2>/dev/null; fi
+wait "$s"; rc=$?
+send KILL; clean; exit $rc`
 
 type (
 	recorderKey struct{}
@@ -264,16 +277,17 @@ func Complete(dir string, stored int64) bool {
 
 // Recorded is the offset after the last byte of the recording in dir, 0 without one.
 func Recorded(dir string) int64 {
-	segs, err := segments(dir)
-	if err != nil || len(segs) == 0 {
-		return 0
+	for range 10 { // a chatty job may have dropped the listed segment by now
+		segs, err := segments(dir)
+		if err != nil || len(segs) == 0 {
+			return 0
+		}
+		last := segs[len(segs)-1]
+		if st, err := os.Stat(segmentPath(dir, last)); err == nil {
+			return last + st.Size()
+		}
 	}
-	last := segs[len(segs)-1]
-	st, err := os.Stat(segmentPath(dir, last))
-	if err != nil {
-		return last
-	}
-	return last + st.Size()
+	return 0
 }
 
 // next starts a segment at base and drops all but the one before it. On error the open one goes on.

@@ -1,6 +1,7 @@
 package source
 
 import (
+	"bytes"
 	"regexp"
 	"time"
 
@@ -38,6 +39,7 @@ type row struct {
 }
 
 func (s *redraws) line(raw []byte, now time.Time) []string {
+	raw = bytes.TrimPrefix(raw, []byte(eofEcho))
 	if s.cur == len(s.rows) && !moves.Match(raw) {
 		l, ok := clean(raw)
 		s.cur++
