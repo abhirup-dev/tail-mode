@@ -59,6 +59,10 @@ func StartNotifier(s, job string, Options) (pid int, err error) // returns at on
 | waiter `wait --done` | a Claude Code agent, as a background command | `notifiers` row `(job, wait:<thread>)` | its job ends, or `--timeout` |
 | plain `follow` (Monitor recipe, Pi) | the caller | none (per-session) | its job ends (Pi: or a replacement, or session end) |
 
+- Workers and notifiers outlive the agent's session (`proc.Detach`). In T3, Stop, a restart or archiving a Claude
+  thread kills every process seen below the session or carrying its `T3CODE_CLAUDE_CLI`; so a helper that has
+  left the process tree starts them, without that variable. A `wait --done` belongs to the session and dies with it; the
+  notifier then sends its message.
 - No daemon; everything coordinates through SQLite (WAL, `busy_timeout`, `_txlock=immediate`).
 - A job is alive iff its lock is held. Never signal a pid unless its lock is held (`proc.Terminate`):
   SIGTERM, ≤ 3 s, then SIGKILL (the worker's process group for jobs); `Stop` errors if the lock is still

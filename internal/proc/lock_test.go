@@ -2,6 +2,7 @@ package proc
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,6 +21,13 @@ func TestMain(m *testing.M) {
 			os.Exit(2)
 		}
 		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	if len(os.Args) == 2 && os.Args[1] == "_report" { // see TestDetachLeavesTheSession
+		pgid, _ := syscall.Getpgid(0)
+		_ = os.WriteFile(os.Getenv("DETACHED_OUT"), fmt.Appendf(nil, "mark=%s stage=%s keep=%s leader=%v",
+			os.Getenv(sessionMark), os.Getenv(stageVar), os.Getenv("KEEP"), pgid == os.Getpid()), 0o600)
+		time.Sleep(5 * time.Second)
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
