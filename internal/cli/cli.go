@@ -290,7 +290,7 @@ func (c *sqlCmd) tool() (string, any) {
 }
 
 type waitCmd struct {
-	Job      string        `arg:"" help:"Job id or name."`
+	Job      string        `arg:"" optional:"" help:"Job id or name. In T3, --done without it waits for news of any job this thread is notified about."`
 	Until    string        `xor:"for" required:"" help:"Regex to wait for." placeholder:"RE"`
 	Done     bool          `xor:"for" required:"" help:"Wait for the job to end, print how it ended, and exit 0 if it succeeded. For an agent's background command: its exit wakes the agent."`
 	Timeout  time.Duration `default:"30m" help:"Give up after this long (exit 3; with --done exit 0)."`
@@ -307,6 +307,9 @@ func (c *waitCmd) Run() error {
 		return err
 	}
 	defer s.Close()
+	if c.Job == "" {
+		return c.waitThread(s)
+	}
 	j, err := s.GetJob(c.Job, c.Owner)
 	if err != nil {
 		return err
@@ -332,6 +335,43 @@ func (c *waitCmd) Run() error {
 	case j.Status == "exited" && j.ExitCode != 0:
 		return ExitError{Code: j.ExitCode}
 	case j.Status != "exited" && j.Status != "stopped":
+		return ExitError{Code: 1}
+	}
+	return nil
+}
+
+// waitThread is an agent's one background command for all jobs its T3 thread is notified about.
+func (c *waitCmd) waitThread(s *store.Store) error {
+	thread := tools.EnvThread()
+	if thread == "" {
+		return errors.New("wait --done without a job needs a T3 thread ($T3CODE_THREAD_ID): pass a job")
+	}
+	if tools.CodexSubagent() { // T3 shows and wakes nobody for it: the news would be lost
+		fmt.Println("[tail-mode] Not in a subagent: only the main agent can be woken this way. The news goes to its thread by itself.")
+		return nil
+	}
+	ctx, stop := signalCtx()
+	defer stop()
+	tctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+	failed := false
+	err := follow.WaitThread(tctx, s, thread, func(news []deliver.Digest, more int, watched []store.Job) error {
+		for _, d := range news {
+			failed = failed || d.Final && (d.Status != "exited" && d.Status != "stopped" || d.ExitCode != nil && *d.ExitCode != 0)
+		}
+		_, err := os.Stdout.WriteString(tools.ThreadNews(news, more, watched))
+		return err
+	})
+	switch {
+	case errors.Is(err, follow.ErrWaited):
+		fmt.Println("[tail-mode] Already running in this thread, and it covers every job. Nothing to do.")
+		return nil
+	case err != nil && ctx.Err() == nil && tctx.Err() != nil:
+		fmt.Printf("[tail-mode] No news after %s. Run the same command in the background again to keep waiting.\n", c.Timeout)
+		return nil
+	case err != nil:
+		return err
+	case failed:
 		return ExitError{Code: 1}
 	}
 	return nil
@@ -366,7 +406,6 @@ type followCmd struct {
 	After    int64         `default:"-1" help:"Start cursor (-1 = the job's current end)." placeholder:"ID"`
 	Deliver  string        `default:"stdout" help:"Sink: stdout | jsonl | t3:THREAD."`
 	Notifier bool          `hidden:"" help:"Internal: register as the one notifier for this job and --deliver (set by tail_notify)."`
-	Waiter   bool          `hidden:"" help:"Internal: the agent was asked to run wait --done; give it time to report the end."`
 	ownerOpt `embed:""`
 }
 
@@ -391,9 +430,12 @@ func (c *followCmd) Run() error {
 		}
 		defer release()
 	}
+	if thread, ok := strings.CutPrefix(c.Deliver, "t3:"); ok {
+		sink = follow.NewOutbox(s, thread, tools.More)
+	}
 	ctx, stop := signalCtx()
 	defer stop()
-	err = follow.Follow(ctx, s, j, follow.Options{Every: c.Every, Match: c.Match, MaxLines: c.MaxLines, After: c.After, FinalOnly: c.Final, Waiter: c.Waiter, Deliver: c.Deliver}, sink)
+	err = follow.Follow(ctx, s, j, follow.Options{Every: c.Every, Match: c.Match, MaxLines: c.MaxLines, After: c.After, FinalOnly: c.Final, Deliver: c.Deliver}, sink)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

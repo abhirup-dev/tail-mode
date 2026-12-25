@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
@@ -70,10 +71,61 @@ func (h *handler) endTurn(j store.Job) []string {
 			"The last digest says FINISHED and how the job ended.",
 		fmt.Sprintf("When a digest arrives: tail_read job=%s after=<cursor> reads more lines; tail_stop job=%s stops it", id, id),
 	}
-	if h.claude {
-		out = append([]string{"First, so that the end of the job shows as background activity and not as a message: " + waiter(j)}, out...)
+	if h.claude || h.codex.Load() {
+		out[0] = "Then end your turn: do not sleep, poll, or block waiting. What it prints starts your next turn. Notifications keep " +
+			"running until the job ends — do not call tail_notify again."
+		out = append([]string{h.threadWaiter()}, out...)
 	}
 	return out
+}
+
+// threadWaiter tells a Claude or Codex agent in T3 to have the background command running that brings all
+// news of the thread's jobs as background activity (see follow.WaitThread).
+func (h *handler) threadWaiter() string {
+	if follow.Waited(h.s, h.thread) {
+		return "Your background wait is still running and covers this job too: start nothing else"
+	}
+	return "So that news shows as background activity and not as a message, " + waitCommand(h.claude)
+}
+
+func waitCommand(claude bool) string {
+	cmd := self() + " wait --done --timeout "
+	if claude {
+		return fmt.Sprintf("call Bash with command=%q, description=%q, run_in_background=true, timeout=7200000", cmd+"115m", "Tail Mode jobs")
+	}
+	// T3 labels the row with the start of the command.
+	return fmt.Sprintf("run %q in your shell tool (exec) with yield_time_ms=1000 and leave it running: one is enough for all your jobs, "+
+		"and never poll it or write to it", ": tail-mode job news; "+cmd+"24h")
+}
+
+// T3 hands a Codex agent the last 1000 characters of a background command's output.
+const newsBudget = 950
+
+// ThreadNews is what a thread's waiter prints (see follow.Report): the news, then what to do about the rest.
+func ThreadNews(news []deliver.Digest, more int, watched []store.Job) string {
+	foot := "Nothing else is being watched."
+	if len(watched) > 0 {
+		names := make([]string, len(watched))
+		for i, j := range watched {
+			names[i] = store.Clip(j.Label(), 40)
+		}
+		foot = fmt.Sprintf("Still watching %d: %s. Run the same command in the background again to be told about them, unless you did.",
+			len(names), store.Clip(strings.Join(names, ", "), 120))
+	}
+	if more > 0 {
+		foot = fmt.Sprintf("%d more job(s) have news: run the same command in the background again to get it.", more)
+	}
+	if len(news) == 1 {
+		if text := deliver.Text(news[0], More); len(text)+len(foot) < newsBudget {
+			return text + foot + "\n"
+		}
+	}
+	head := fmt.Sprintf("[tail-mode] News of %d job(s). %s More: tail_read job=<id>\n", len(news), deliver.DataNote)
+	room := (newsBudget - len(head) - len(foot)) / len(news)
+	for _, d := range news {
+		head += "  " + store.Clip(deliver.Head(d), room-6) + "\n"
+	}
+	return head + foot + "\n"
 }
 
 // self is the shell command for this very binary and state dir: the agent's shell may find another version
@@ -150,7 +202,7 @@ func (h *handler) notify(ctx context.Context, id string, n follow.Options) error
 		result(ctx).Follow = &Follower{Job: id, Argv: n.FollowArgs(id)}
 		return nil
 	}
-	n.Deliver, n.Waiter = "t3:"+h.thread, h.claude
+	n.Deliver = "t3:" + h.thread
 	_, err := startNotifier(h.s, id, n)
 	return err
 }

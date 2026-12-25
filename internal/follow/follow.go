@@ -75,6 +75,8 @@ func startCursor(s *store.Store, job string, after int64) (int64, error) {
 // see finalRetry) and returns nil. Returns ctx.Err() on cancel. A failed non-final delivery keeps the
 // news for the next attempt. With o.FinalOnly there is only the final digest. o is validated first
 // (Validate); the caller built sink from o.Deliver, which here only tells whose waiter may report the end.
+// An *Outbox holds a digest until its thread is free: meanwhile Follow keeps adding news to it, and it
+// returns once the final one is out.
 func Follow(ctx context.Context, s *store.Store, job store.Job, o Options, sink deliver.Sink) error {
 	if err := o.Validate(); err != nil {
 		return err
@@ -91,10 +93,29 @@ func Follow(ctx context.Context, s *store.Store, job store.Job, o Options, sink 
 	var newN, matched int
 	var keep []deliver.Line // last MaxLines candidates since from
 	var last time.Time      // previous delivery attempt
+	box, _ := sink.(*Outbox)
+	if box != nil {
+		defer box.close()
+	}
+	var boxed *deliver.Digest // what waits in box
+	var retry time.Time       // no push before this
 
 	t := time.NewTicker(pollEvery)
 	defer t.Stop()
 	for {
+		if boxed != nil {
+			gone, err := box.gone()
+			if err != nil {
+				return err
+			}
+			if gone { // delivered: what came after it is the next digest
+				last = time.Now()
+				from, newN, matched = boxed.To, newN-boxed.New, matched-boxed.Matched
+				keep = slices.DeleteFunc(keep, func(l deliver.Line) bool { return l.ID <= boxed.To })
+				boxed = nil
+				box.close() // while this job is quiet, others may have news to send
+			}
+		}
 		running, err := liveStatus(s, &job) // check before reading so lines written before the end are seen
 		if err != nil {
 			return err
@@ -137,13 +158,34 @@ func Follow(ctx context.Context, s *store.Store, job store.Job, o Options, sink 
 				d.ExitCode = &code
 			}
 			d.Error = job.Error
-			if thread, ok := strings.CutPrefix(o.Deliver, "t3:"); ok && waiterReports(s, job.ID, thread, o.Waiter) {
+			if thread, ok := strings.CutPrefix(o.Deliver, "t3:"); ok && waiterReports(s, job.ID, thread) {
+				if boxed != nil { // the end is told; earlier news still waits
+					return box.wait(ctx)
+				}
 				return nil
 			}
 			finalSummary(s, job, match, &d)
+			if box != nil {
+				return box.finish(ctx, d)
+			}
 			return deliverFinal(ctx, sink, d)
 		}
-		if !o.FinalOnly && newN > 0 && (match == nil || matched > 0) && time.Since(last) >= o.Every {
+		if news := !o.FinalOnly && newN > 0 && (match == nil || matched > 0); box != nil {
+			if news && (boxed == nil && time.Since(last) >= o.Every || boxed != nil && boxed.To != d.To) {
+				d.Lines = slices.Clone(keep)
+				if err := box.Deliver(ctx, d); err == nil {
+					boxed = &d
+				} else if !errors.Is(err, errSending) {
+					return err
+				}
+			}
+			if boxed != nil && time.Now().After(retry) {
+				if err := box.push(ctx); err != nil {
+					fmt.Fprintln(os.Stderr, "tail-mode follow: deliver:", err)
+					retry = time.Now().Add(o.Every)
+				}
+			}
+		} else if news && time.Since(last) >= o.Every {
 			last = time.Now()
 			if err := sink.Deliver(ctx, d); err != nil {
 				fmt.Fprintln(os.Stderr, "tail-mode follow: deliver:", err) // keep going; the next attempt has the news too
@@ -248,7 +290,6 @@ func WaitCursor(ctx context.Context, s *store.Store, job store.Job, until *regex
 type Options struct {
 	Every     time.Duration
 	FinalOnly bool // only the final digest, when the job ends
-	Waiter    bool // the agent was asked to run WaitDone, which may start after the job ended
 	Match     string
 	MaxLines  int
 	After     int64
@@ -363,9 +404,6 @@ func (o Options) FollowArgs(job string) []string {
 	}
 	if o.FinalOnly {
 		args = append(args, "--final-only")
-	}
-	if o.Waiter {
-		args = append(args, "--waiter")
 	}
 	return append(args, "--", job)
 }

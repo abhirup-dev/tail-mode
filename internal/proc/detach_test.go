@@ -41,3 +41,11 @@ func TestDetachLeavesTheSession(t *testing.T) {
 		}
 	}
 }
+
+// A detached test binary must not detach again: a TestMain that does not handle the args would fork without end.
+func TestDetachedTestCannotDetach(t *testing.T) {
+	t.Setenv(testChildVar, "1")
+	if pid, err := Detach(t.TempDir(), "_report"); err == nil {
+		t.Fatalf("started %d", pid)
+	}
+}

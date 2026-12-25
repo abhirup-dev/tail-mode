@@ -26,6 +26,15 @@ func Detach(dir string, args ...string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	env := append(environ(sessionMark, stageVar), stageVar+"=leave")
+	if strings.HasSuffix(exe, ".test") {
+		// A test binary whose TestMain does not know args runs all its tests again. If one of those detached
+		// too, copies would multiply until the machine dies.
+		if os.Getenv(testChildVar) != "" {
+			return 0, errors.New("detach: refused in a detached test binary")
+		}
+		env = append(env, testChildVar+"=1")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return 0, err
 	}
@@ -40,7 +49,7 @@ func Detach(dir string, args ...string) (int, error) {
 	}
 	defer r.Close()
 	cmd := exec.Command(exe, args...)
-	cmd.Env = append(environ(sessionMark, stageVar), stageVar+"=leave")
+	cmd.Env = env
 	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = logf, logf, []*os.File{w}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err = cmd.Run()
@@ -60,6 +69,8 @@ func Detach(dir string, args ...string) (int, error) {
 const (
 	sessionMark = "T3CODE_CLAUDE_CLI"
 	stageVar    = "TAIL_MODE_DETACH"
+	// testChildVar marks a detached test binary.
+	testChildVar = "TAIL_MODE_TEST_CHILD"
 )
 
 // environ is the environment without the named variables.

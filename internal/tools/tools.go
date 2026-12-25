@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -105,6 +106,7 @@ func newServer(h *handler) *mcp.Server {
 		srv.AddTool(&mcp.Tool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				res := &mcp.CallToolResult{}
+				h.codex.Store(h.thread != "" && fromCodex(req))
 				if text, err := t.call(ctx, req.Params.Arguments); err != nil {
 					res.SetError(err)
 				} else {
@@ -191,12 +193,31 @@ type handler struct {
 	c            Client
 	shared       bool
 	thread, self string
-	claude       bool // a Claude agent in T3: a background command's exit wakes it, see waiter
+	claude       bool        // a Claude agent in T3: a background command's exit wakes it, see waiter
+	codex        atomic.Bool // the same for Codex; over MCP, known from its calls
 }
 
 func newHandler(s *store.Store, c Client) *handler {
-	return &handler{s: s, c: c, thread: EnvThread(), self: EnvOwner(),
+	h := &handler{s: s, c: c, thread: EnvThread(), self: EnvOwner(),
 		claude: EnvThread() != "" && !c.Pi && os.Getenv("CLAUDE_CODE_ENTRYPOINT") == "t3-code"}
+	h.codex.Store(h.thread != "" && c.CLI && os.Getenv("CODEX_THREAD_ID") != "" && !CodexSubagent())
+	return h
+}
+
+// fromCodex reports whether a Codex agent made the call that T3 wakes when a command of its ends. T3 does not
+// do that for commands of Codex's own subagents.
+func fromCodex(req *mcp.CallToolRequest) bool {
+	p := req.Session.InitializeParams()
+	if p == nil || p.ClientInfo == nil || !strings.HasPrefix(p.ClientInfo.Name, "codex") {
+		return false
+	}
+	turn, _ := req.Params.Meta["x-codex-turn-metadata"].(map[string]any)
+	return turn["thread_source"] != "subagent"
+}
+
+// CodexSubagent reports whether this process runs in the shell of a Codex subagent.
+func CodexSubagent() bool {
+	return os.Getenv("CODEX_THREAD_ID") != os.Getenv("CODEX_SESSION_ID") && os.Getenv("CODEX_SESSION_ID") != ""
 }
 
 // Tool is one tool: what clients list, and call, which validates JSON args against InputSchema, runs the

@@ -33,6 +33,18 @@ func Lock(path string) (release func(), err error) {
 	return func() { _ = f.Close() }, nil
 }
 
+// TryLock is Lock without the retry: ok is false at once if another process holds the lock.
+func TryLock(path string) (release func(), ok bool, err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, false, err
+	}
+	f := flock.New(path)
+	if ok, err = f.TryLock(); !ok {
+		return nil, false, err
+	}
+	return func() { _ = f.Close() }, true, nil
+}
+
 // Locked reports whether another process holds the exclusive lock on path. It probes with a shared
 // lock, so concurrent probes do not see each other, and never creates the file.
 func Locked(path string) bool {

@@ -56,13 +56,14 @@ func StartNotifier(s, job string, Options) (pid int, err error) // returns at on
 |---|---|---|---|
 | `_job <id>` worker | `jobs.Start` via `proc.Detach` | `<id>.lock`, taken before `Claim` (starting → running + pid) | source ends (unless restart) or stop |
 | notifier `follow --notifier` | `follow.StartNotifier` | `n-<job>-<sha256(deliver)[:6]>.lock` + `notifiers` row | its job ends, or a replacement |
-| waiter `wait --done` | a Claude Code agent, as a background command | `notifiers` row `(job, wait:<thread>)` | its job ends, or `--timeout` |
+| waiter `wait JOB --done` | a Claude Code agent, as a background command | `notifiers` row `(job, wait:<thread>)` | its job ends, or `--timeout` |
+| thread waiter `wait --done` | a Codex or Claude agent in T3, as a background command | `w-<sha256(thread)[:6]>.lock` | news was handed over, nothing is watched for 30 s, or `--timeout` |
 | plain `follow` (Monitor recipe, Pi) | the caller | none (per-session) | its job ends (Pi: or a replacement, or session end) |
 
 - Workers and notifiers outlive the agent's session (`proc.Detach`). In T3, Stop, a restart or archiving a Claude
   thread kills every process seen below the session or carrying its `T3CODE_CLAUDE_CLI`; so a helper that has
   left the process tree starts them, without that variable. A `wait --done` belongs to the session and dies with it; the
-  notifier then sends its message.
+  notifier then sends its message. A detached test binary may not detach again (`TAIL_MODE_TEST_CHILD`).
 - No daemon; everything coordinates through SQLite (WAL, `busy_timeout`, `_txlock=immediate`).
 - A job is alive iff its lock is held. Never signal a pid unless its lock is held (`proc.Terminate`):
   SIGTERM, ≤ 3 s, then SIGKILL (the worker's process group for jobs); `Stop` errors if the lock is still
@@ -169,8 +170,9 @@ with `triggerTurn` (not registered notifiers).
 - `lines(id AUTOINCREMENT = global cursor, job, ts ms, text ≤ 8 KiB + "…[truncated]")` with FTS5
   `lines_fts` (porter unicode61, trigger-maintained; registered via `sqlite3.AutoExtension`).
 - `notifiers(job, deliver, pid, started_at, PK(job, deliver))`.
+- `outbox(seq AUTOINCREMENT, thread, job, digest JSON, UNIQUE(thread, job))`: see **News for a T3 thread**.
 - `resume(job PK, bytes)`: a durable job's log offset, written in the same transaction as its lines
-  (`AppendAt`). Schema version 2.
+  (`AppendAt`). Schema version 3; a version 2 binary works on it.
 
 - `raw/<job>/`: the recording of a job's raw output, see **Live view**.
 
@@ -199,15 +201,29 @@ which is `readOnlyHint` because T3 otherwise asks for permission on every call.
   screen survives a reconnect but not a new worker, which may store unchanged rows once more. The recording
   keeps everything.
 
-## Waking a Claude Code agent at the end
+## News for a T3 thread
 
-In T3 a digest sent with `t3 thread send` shows as a message. For the end of a job, results instead tell a
-Claude agent (`CLAUDE_CODE_ENTRYPOINT=t3-code`) to run `tail-mode wait JOB --done` as a background command: T3
-shows a small `Command "<name> on <host>" finished` row and the agent goes on. The `t3:` notifier still runs
-(`follow --final-only` with `notify_end`) but yields to the waiter: it sends its message only if the waiter was
-killed, lost its agent, or has not started and reported within 15 s of the end (`internal/follow/done.go`). A
-waiter always prints how the job ended, so one started later than that repeats it. Digests during the job,
-and other agents, still use messages.
+A turn started in a busy T3 thread, by a message or by a background command's exit, queues; several pile up. So
+notifiers put digests in the `outbox` (one row per thread and job, a newer digest replaces the waiting one), and all of
+it leaves at once when `t3 thread show` says the thread is free (`internal/follow/outbox.go`):
+
+| Agent | Way out | In T3 |
+|---|---|---|
+| Codex | `tail-mode wait --done`, one background command per thread; exits after 1.5 s free | background-activity row |
+| Claude, digests during a job | the same | the same |
+| Claude, `notify_end` | `tail-mode wait JOB --done` per job; Claude Code itself takes exits in a busy turn | the same, with the job's name |
+| others, or no live waiter | the notifier that holds the courier lock sends one `t3 thread send`, after 6 s free | message |
+
+- No message goes to a thread with a pending request: T3 would take it as the answer.
+- A waiter reports 8 jobs at most and leaves the rest to the next. A message that fails is retried for an hour.
+- Locks per thread: `w` the waiter's life, `c` the courier's, `s` from reading rows to dropping them. Rows are dropped
+  after they went out: a crash repeats news, never loses it. A row whose notifier died goes with the next delivery.
+- Codex is known by its MCP client name (`codex…`), in a shell by `CODEX_THREAD_ID`. T3 neither shows nor wakes for the
+  commands of a Codex subagent, so it gets no waiter and `wait --done` refuses to run there.
+- T3 passes Codex the last 1000 characters of the command's output: `tools.ThreadNews` fits in them.
+- T3 kills the background commands of a stopped turn; the courier then sends.
+- Claude's per-job waiter and the job's notifier agree through a claim (`internal/follow/done.go`): the notifier
+  reports the end only if the waiter was killed, lost its agent, or did not report within 15 s of the end.
 
 ## Safety
 

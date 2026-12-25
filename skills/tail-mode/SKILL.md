@@ -85,6 +85,10 @@ or, to be woken only when it ends, run `tail-mode wait <job> --done --timeout 11
 with the job's code; at the timeout it says so and exits 0: run it again). In T3 Code, set `notify_end: true`
 in `tail_start`: its result gives this command ready to run.
 
+In T3 Code, Codex (and Claude, for `notify_every`/`notify_match`) gets one command for the whole thread instead,
+`tail-mode wait --done`. Leave one running in the background: it brings the news of all your jobs together, once you
+are idle, then exits. Run it again if it says jobs are still watched. Don't run it in a subagent.
+
 To wake on a line, run in the background `tail-mode wait <job> --until RE --timeout 30m [--after 0]` (exit 0 match, 3
 timeout, 4 job ended). `tail_start`/`tail_notify` print this recipe when nothing can be pushed. Prefer
 `--match` over frequent unfiltered digests: each digest costs a turn.

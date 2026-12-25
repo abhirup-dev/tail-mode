@@ -13,7 +13,7 @@ import (
 	"github.com/abhirup-dev/tail-mode/internal/store"
 )
 
-// In T3, a Claude agent runs `tail-mode wait JOB --done` as a background command: its exit wakes the agent
+// To hear only of one job's end, a Claude agent in T3 runs `tail-mode wait JOB --done` as a background command: its exit wakes the agent
 // and T3 shows it as a background-activity row, where a T3 notifier's digest shows as a message from another
 // agent. The two agree on who reports the end through a claim: a notifiers row (job, "wait:THREAD") whose
 // lock the waiter holds. PID 0 means reported. A notifier that finds neither reports the end itself.
@@ -46,7 +46,10 @@ func WaitDone(ctx context.Context, s *store.Store, job store.Job, thread string,
 			if err := inner.Deliver(ctx, d); err != nil {
 				return err
 			}
-			return s.SetNotifier(job.ID, claim, reported)
+			if err := s.SetNotifier(job.ID, claim, reported); err != nil {
+				return err
+			}
+			return s.DropFinal(thread, job.ID) // the notifier may have been first, and be waiting for a free thread
 		})
 		if running, err := liveStatus(s, &job); err != nil {
 			return false, err
@@ -69,9 +72,8 @@ type sinkFunc func(context.Context, deliver.Digest) error
 
 func (f sinkFunc) Deliver(ctx context.Context, d deliver.Digest) error { return f(ctx, d) }
 
-// waiterReports reports whether a waiter in thread has told or will tell its agent that job ended. With
-// expected, the agent was asked to start one and may not have yet (a job can be faster than its agent).
-func waiterReports(s *store.Store, job, thread string, expected bool) bool {
+// waiterReports reports whether a waiter in thread has told or will tell its agent that job ended.
+func waiterReports(s *store.Store, job, thread string) bool {
 	claim := claimName(thread)
 	for end := time.Now().Add(yieldWait); ; time.Sleep(50 * time.Millisecond) {
 		// A waiter takes the lock, then writes its row; at the end it sets the row to reported, then unlocks.
@@ -87,7 +89,7 @@ func waiterReports(s *store.Store, job, thread string, expected bool) bool {
 			if n2, ok2, err := s.GetNotifier(job, claim); err == nil && ok2 && n2 == n {
 				return false
 			}
-		case free && !ok && !expected:
+		case free && !ok:
 			return false
 		}
 	}

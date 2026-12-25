@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -56,16 +57,51 @@ type t3Sink struct {
 }
 
 func (s t3Sink) Deliver(ctx context.Context, d Digest) error {
+	return SendT3(ctx, s.thread, Text(d, s.more))
+}
+
+// SendT3 sends text to a T3 thread as a message: it starts a turn, or queues behind a running one.
+func SendT3(ctx context.Context, thread, text string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, t3Bin(), "thread", "send", s.thread, "-")
-	cmd.Stdin = strings.NewReader(Text(d, s.more))
+	cmd := exec.CommandContext(ctx, t3Bin(), "thread", "send", thread, "-")
+	cmd.Stdin = strings.NewReader(text)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("t3 thread send: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return nil
+}
+
+// T3State is what a T3 thread is doing.
+type T3State struct {
+	Busy   bool // a turn is running or about to
+	Asking bool // it waits for the user's answer, and a message would be taken as that
+}
+
+// T3Status asks T3 what thread is doing.
+func T3Status(ctx context.Context, thread string) (st T3State, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, t3Bin(), "thread", "show", thread, "--messages", "1", "--json").Output()
+	if err != nil {
+		return st, fmt.Errorf("t3 thread show: %w", err)
+	}
+	var v struct {
+		Thread struct {
+			Status              string  `json:"status"`
+			ActiveRunID         *string `json:"activeRunId"`
+			PendingRequestCount int     `json:"pendingRequestCount"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return st, fmt.Errorf("t3 thread show: %w", err)
+	}
+	// "waiting" without a run means between turns with background work pending, such as our own waiter.
+	st.Busy = v.Thread.ActiveRunID != nil || slices.Contains([]string{"queued", "preparing", "starting", "running"}, v.Thread.Status)
+	st.Asking = v.Thread.PendingRequestCount > 0
+	return st, nil
 }
 
 func t3Bin() string {

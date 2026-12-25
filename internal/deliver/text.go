@@ -53,6 +53,26 @@ func Text(d Digest, more More) string {
 	return b.String() + "\n"
 }
 
+// Head is a digest in one short line, for when several are reported together.
+func Head(d Digest) string {
+	ref := d.Name
+	if ref == "" {
+		ref = d.Job
+	}
+	ref = store.Clip(ref, 24)
+	if d.Final {
+		return fmt.Sprintf("%s (job %s) FINISHED · %s · %s", ref, d.Job, d.StatusText(), d.lastText())
+	}
+	s := fmt.Sprintf("%s (job %s) · %d new lines", ref, d.Job, d.New)
+	if d.Match != "" {
+		s += fmt.Sprintf(", %d match", d.Matched)
+	}
+	if n := len(d.Lines); n > 0 {
+		s += " · " + store.OneLine(d.Lines[n-1].Text)
+	}
+	return s
+}
+
 // lastText is the final header's "last: …" part; it says so when the last line did not match the filter.
 func (d Digest) lastText() string {
 	if d.LastLine == nil {

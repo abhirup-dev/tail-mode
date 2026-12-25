@@ -98,11 +98,13 @@ CREATE TRIGGER IF NOT EXISTS lines_ai AFTER INSERT ON lines BEGIN INSERT INTO li
 CREATE TRIGGER IF NOT EXISTS lines_ad AFTER DELETE ON lines BEGIN INSERT INTO lines_fts(lines_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
 CREATE TABLE IF NOT EXISTS notifiers(job TEXT NOT NULL, deliver TEXT NOT NULL, pid INTEGER NOT NULL, started_at INTEGER NOT NULL,
   PRIMARY KEY(job, deliver));
+CREATE TABLE IF NOT EXISTS outbox(seq INTEGER PRIMARY KEY AUTOINCREMENT, thread TEXT NOT NULL, job TEXT NOT NULL, digest TEXT NOT NULL,
+  UNIQUE(thread, job));
 CREATE TABLE IF NOT EXISTS resume(job TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
 `
 
 // schemaVersion is PRAGMA user_version once migrate has run; older DBs (any version before it) are 0.
-const schemaVersion = 2
+const schemaVersion = 3
 
 // migrate brings the DB to schemaVersion. Every process opens the DB, so a current one costs a single
 // read; otherwise the idempotent upgrade runs in one IMMEDIATE transaction (concurrent openers serialize).
@@ -452,6 +454,86 @@ func (s *Store) SetNotifier(job, deliver string, pid int) error {
 // DeleteNotifier removes the (job, deliver) row if it still names pid (a successor may own it).
 func (s *Store) DeleteNotifier(job, deliver string, pid int) error {
 	_, err := s.db.Exec(`DELETE FROM notifiers WHERE job=? AND deliver=? AND pid=?`, job, deliver, pid)
+	return err
+}
+
+// Notified are the jobs with a registered follower for deliver, oldest first.
+func (s *Store) Notified(deliver string) ([]string, error) {
+	return s.strings(`SELECT job FROM notifiers WHERE deliver=? ORDER BY started_at, job`, deliver)
+}
+
+func (s *Store) strings(query string, args ...any) ([]string, error) {
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// Outgoing is a digest waiting for its thread to be free (see follow.Outbox): one per (thread, job).
+type Outgoing struct {
+	Seq         int64
+	Job, Digest string
+}
+
+// PutOutgoing replaces the job's waiting digest for thread. seq names this version of it.
+func (s *Store) PutOutgoing(thread, job, digest string) (seq int64, err error) {
+	err = s.db.QueryRow(`INSERT OR REPLACE INTO outbox(thread,job,digest) VALUES(?,?,?) RETURNING seq`, thread, job, digest).Scan(&seq)
+	return seq, err
+}
+
+// Outgoing lists what waits for thread, oldest first.
+func (s *Store) Outgoing(thread string) ([]Outgoing, error) {
+	rows, err := s.db.Query(`SELECT seq,job,digest FROM outbox WHERE thread=? ORDER BY seq`, thread)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Outgoing
+	for rows.Next() {
+		var o Outgoing
+		if err := rows.Scan(&o.Seq, &o.Job, &o.Digest); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// Waiting reports whether version seq of a digest has not been delivered or replaced.
+func (s *Store) Waiting(seq int64) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM outbox WHERE seq=?`, seq).Scan(&n)
+	return n > 0, err
+}
+
+// DropOutgoing removes delivered versions; a newer one of the same job stays.
+func (s *Store) DropOutgoing(out []Outgoing) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, o := range out {
+		if _, err := tx.Exec(`DELETE FROM outbox WHERE seq=?`, o.Seq); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// DropFinal removes the job's waiting digest for thread if it is the final one.
+func (s *Store) DropFinal(thread, job string) error {
+	_, err := s.db.Exec(`DELETE FROM outbox WHERE thread=? AND job=? AND json_extract(digest,'$.final')`, thread, job)
 	return err
 }
 

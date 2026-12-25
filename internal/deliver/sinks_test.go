@@ -148,3 +148,24 @@ func TestT3Sink(t *testing.T) {
 		t.Fatal("want error for unknown sink")
 	}
 }
+
+func TestT3Status(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "t3")
+	t.Setenv("TAIL_MODE_T3_BIN", bin)
+	for in, want := range map[string]T3State{
+		`"status":"completed","activeRunId":null,"pendingRequestCount":0`: {},
+		`"status":"waiting","activeRunId":null,"pendingRequestCount":0`:   {}, // between turns, a background command runs
+		`"status":"waiting","activeRunId":"r1","pendingRequestCount":1`:   {Busy: true, Asking: true},
+		`"status":"running","activeRunId":"r1","pendingRequestCount":0`:   {Busy: true},
+		`"status":"queued","activeRunId":null,"pendingRequestCount":0`:    {Busy: true},
+	} {
+		os.WriteFile(bin, []byte("#!/bin/sh\necho '{\"thread\":{"+in+"}}'\n"), 0o755)
+		if got, err := T3Status(context.Background(), "T9"); err != nil || got != want {
+			t.Errorf("%s: %+v %v", in, got, err)
+		}
+	}
+	os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	if _, err := T3Status(context.Background(), "T9"); err == nil {
+		t.Error("want an error")
+	}
+}

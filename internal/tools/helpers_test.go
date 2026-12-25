@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -19,8 +20,15 @@ import (
 // TestMain clears the env identity so no test can reach a real T3 thread, and so identity does not
 // depend on where the tests run. Tests that set it also stub the notifier seam.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		fmt.Fprintln(os.Stderr, "a test started a real job or notifier: use fakes")
+		os.Exit(1)
+	}
 	os.Unsetenv("T3CODE_THREAD_ID")
 	os.Unsetenv("TAIL_MODE_OWNER")
+	os.Unsetenv("CLAUDE_CODE_ENTRYPOINT")
+	os.Unsetenv("CODEX_THREAD_ID")
+	os.Unsetenv("CODEX_SESSION_ID")
 	os.Exit(m.Run())
 }
 
@@ -43,6 +51,11 @@ func testStore(t *testing.T, lines ...string) *store.Store {
 // identity when it is created, so set it before.
 func connect(t *testing.T, s *store.Store, shared bool) *mcp.ClientSession {
 	t.Helper()
+	return connectAs(t, s, shared, "test")
+}
+
+func connectAs(t *testing.T, s *store.Store, shared bool, name string) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	ct, st := mcp.NewInMemoryTransports()
 	h := newHandler(s, MCP)
@@ -51,7 +64,7 @@ func connect(t *testing.T, s *store.Store, shared bool) *mcp.ClientSession {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: name, Version: "0"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

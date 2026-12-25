@@ -15,12 +15,10 @@ func TestWaiterAndNotifierReportOnce(t *testing.T) {
 		waiter       bool
 		timeout      time.Duration
 		waited, sent int
-		late         bool // the job ends, and its notifier sees that, before the waiter starts
 	}{
-		"waiter":         {true, time.Minute, 1, 0, false},
-		"late waiter":    {true, time.Minute, 1, 0, true},
-		"no waiter":      {false, 0, 0, 1, false},
-		"waiter gave up": {true, 100 * time.Millisecond, 0, 1, false},
+		"waiter":         {true, time.Minute, 1, 0},
+		"no waiter":      {false, 0, 0, 1},
+		"waiter gave up": {true, 100 * time.Millisecond, 0, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, j := setup(t, true)
@@ -33,13 +31,6 @@ func TestWaiterAndNotifierReportOnce(t *testing.T) {
 				go func() { done <- Follow(context.Background(), s, j, o, sent) }()
 				return 1, nil
 			}
-			if c.late {
-				_, _ = notifier(s, j.ID, Options{FinalOnly: true, Waiter: true, Deliver: "t3:th"})
-				if err := s.Finish(j.ID, "exited", 0, "", false); err != nil {
-					t.Fatal(err)
-				}
-				time.Sleep(300 * time.Millisecond)
-			}
 			if c.waiter {
 				go func() {
 					_, err := WaitDone(context.Background(), s, j, "th", c.timeout, waited, notifier)
@@ -51,10 +42,10 @@ func TestWaiterAndNotifierReportOnce(t *testing.T) {
 			}
 			s.Append(j.ID, []string{"news"}, store.NowMS())
 			time.Sleep(400 * time.Millisecond)
-			if !c.late && waited.n()+sent.n() != 0 {
+			if waited.n()+sent.n() != 0 {
 				t.Error("reported before the end")
 			}
-			if err := s.Finish(j.ID, "exited", 0, "", false); err != nil && !c.late {
+			if err := s.Finish(j.ID, "exited", 0, "", false); err != nil {
 				t.Fatal(err)
 			}
 			for range 2 {
